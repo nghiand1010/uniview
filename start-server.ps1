@@ -18,12 +18,20 @@ if (Test-PortBusy $port) {
   exit 1
 }
 
-Write-Host "Khởi động signaling server ở cổng $port..."
 $env:PORT = "$port"
-$server = Start-Process node -ArgumentList "server.js" -WorkingDirectory "$root\server" -PassThru -WindowStyle Minimized
+# Ưu tiên server Rust (1 file .exe, không cần Node.js); nếu chưa build thì dùng bản Node.js
+$rustServer = @("$root\tools\uniview-server.exe", "$root\server-rs\target\release\uniview-server.exe") |
+  Where-Object { Test-Path $_ } | Select-Object -First 1
+if ($rustServer) {
+  Write-Host "Khởi động signaling server (Rust) ở cổng $port..."
+  $server = Start-Process $rustServer -ArgumentList "$port" -PassThru -WindowStyle Minimized
+} else {
+  Write-Host "Khởi động signaling server (Node.js) ở cổng $port..."
+  $server = Start-Process node -ArgumentList "server.js" -WorkingDirectory "$root\server" -PassThru -WindowStyle Minimized
+}
 for ($i = 0; $i -lt 20 -and -not (Test-PortBusy $port); $i++) { Start-Sleep -Milliseconds 300 }
 if (-not (Test-PortBusy $port) -or $server.HasExited) {
-  Write-Host "Signaling server không khởi động được. Thử chạy tay: cd server; node server.js" -ForegroundColor Red
+  Write-Host "Signaling server không khởi động được." -ForegroundColor Red
   exit 1
 }
 
