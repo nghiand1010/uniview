@@ -27,8 +27,7 @@ if (-not (Test-PortBusy $port) -or $server.HasExited) {
   exit 1
 }
 
-$log = Join-Path $env:TEMP "uniview-tunnel.log"
-if (Test-Path $log) { Remove-Item $log }
+$log = Join-Path $env:TEMP ("uniview-tunnel-" + (Get-Date -Format 'yyyyMMdd-HHmmss') + ".log")
 Write-Host "Mở Cloudflare Tunnel..."
 $tunnel = Start-Process "$root\tools\cloudflared.exe" `
   -ArgumentList "tunnel --no-autoupdate --protocol http2 --url http://localhost:$port --logfile `"$log`"" `
