@@ -170,6 +170,10 @@ pub enum K {
     Fullscreen,
     BeingControlled,
     Language,
+    Copy,
+    Copied,
+    CopyInvite,
+    Invite,
 }
 
 #[rustfmt::skip]
@@ -227,6 +231,10 @@ fn row(k: K) -> [&'static str; 11] {
         K::ExitFullscreen => ["Exit full screen", "Thoát toàn màn hình", "退出全屏", "全画面を終了", "전체 화면 종료", "Salir de pantalla completa", "Quitter le plein écran", "Vollbild beenden", "Sair da tela cheia", "Выйти из полноэкранного режима", "Keluar layar penuh"],
         K::Fullscreen => ["Full screen", "Toàn màn hình", "全屏", "全画面", "전체 화면", "Pantalla completa", "Plein écran", "Vollbild", "Tela cheia", "Полный экран", "Layar penuh"],
         K::BeingControlled => ["● Your computer is being controlled by {0}", "● Máy của bạn đang được điều khiển bởi {0}", "● 你的电脑正在被 {0} 控制", "● このコンピューターは {0} に操作されています", "● 내 컴퓨터를 {0}이(가) 제어하고 있습니다", "● Tu equipo está siendo controlado por {0}", "● Votre ordinateur est contrôlé par {0}", "● Ihr Computer wird von {0} gesteuert", "● Seu computador está sendo controlado por {0}", "● Вашим компьютером управляет {0}", "● Komputer Anda sedang dikendalikan oleh {0}"],
+        K::Copy => ["Copy", "Sao chép", "复制", "コピー", "복사", "Copiar", "Copier", "Kopieren", "Copiar", "Копировать", "Salin"],
+        K::Copied => ["Copied", "Đã sao chép", "已复制", "コピーしました", "복사됨", "Copiado", "Copié", "Kopiert", "Copiado", "Скопировано", "Disalin"],
+        K::CopyInvite => ["Copy ID and password", "Sao chép ID và mật khẩu", "复制 ID 和密码", "ID とパスワードをコピー", "ID와 비밀번호 복사", "Copiar ID y contraseña", "Copier l'ID et le mot de passe", "ID und Passwort kopieren", "Copiar ID e senha", "Копировать ID и пароль", "Salin ID dan kata sandi"],
+        K::Invite => ["Uniview ID: {0}  Password: {1}", "Uniview ID: {0}  Mật khẩu: {1}", "Uniview ID：{0}  密码：{1}", "Uniview ID：{0}  パスワード：{1}", "Uniview ID: {0}  비밀번호: {1}", "Uniview ID: {0}  Contraseña: {1}", "Uniview ID : {0}  Mot de passe : {1}", "Uniview-ID: {0}  Passwort: {1}", "Uniview ID: {0}  Senha: {1}", "Uniview ID: {0}  Пароль: {1}", "Uniview ID: {0}  Kata sandi: {1}"],
         K::Language => ["Language", "Ngôn ngữ", "语言", "言語", "언어", "Idioma", "Langue", "Sprache", "Idioma", "Язык", "Bahasa"],
     }
 }

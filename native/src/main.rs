@@ -116,6 +116,32 @@ fn setup_fonts(ctx: &egui::Context, lang: Lang, all_cjk: bool) {
     ctx.set_fonts(fonts);
 }
 
+/// Extract (ID, password) from an invite line such as "Uniview ID: 123 456 789  Password: abc123",
+/// in any language: the ID is 9 digits (possibly in groups), the password is the last 6-character
+/// token made of lowercase letters and digits. Returns None for plain IDs.
+fn parse_invite(text: &str) -> Option<(String, String)> {
+    let tokens: Vec<&str> = text.split(|c: char| !c.is_ascii_alphanumeric()).filter(|t| !t.is_empty()).collect();
+    let mut id = String::new();
+    let mut id_end = None;
+    for (i, tok) in tokens.iter().enumerate() {
+        if tok.chars().all(|c| c.is_ascii_digit()) && id.len() + tok.len() <= 9 {
+            id.push_str(tok);
+            if id.len() == 9 {
+                id_end = Some(i);
+                break;
+            }
+        } else {
+            id.clear();
+        }
+    }
+    let id_end = id_end?;
+    let pw = tokens[id_end + 1..]
+        .iter()
+        .rev()
+        .find(|t| t.len() == 6 && t.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()))?;
+    Some((id, pw.to_string()))
+}
+
 enum Mode {
     Home,
     Viewer { peer: String, state: String },
@@ -144,6 +170,8 @@ struct App {
     server_override: String,
     /// All CJK fonts loaded (needed to show language names in the picker)
     all_cjk_fonts: bool,
+    /// Which copy button was clicked last, and when
+    copied: Option<(u8, std::time::Instant)>,
 }
 
 impl App {
@@ -205,6 +233,7 @@ impl App {
             auto_connect: std::env::var("UNIVIEW_CONNECT").ok().and_then(|v| v.split_once(':').map(|(a, b)| (a.to_string(), b.to_string()))),
             server_override: config::load_server_override(),
             all_cjk_fonts: false,
+            copied: None,
         }
     }
 
@@ -323,17 +352,27 @@ impl App {
                     ui.label(RichText::new(t(K::AllowDesc)).color(MUTED));
                     ui.add_space(8.0);
                     ui.label(RichText::new(t(K::YourId)).color(MUTED).size(11.0));
-                    let id = self.my_id.as_deref().map(format_id).unwrap_or_else(|| "— — —".into());
-                    ui.label(RichText::new(id).size(30.0).strong());
+                    let pass = self.shared.password.lock().unwrap().clone();
+                    ui.horizontal(|ui| {
+                        let id = self.my_id.as_deref().map(format_id).unwrap_or_else(|| "— — —".into());
+                        ui.label(RichText::new(id).size(30.0).strong());
+                        if let Some(id) = self.my_id.clone() {
+                            self.copy_button(ui, 1, id);
+                        }
+                    });
                     ui.add_space(4.0);
                     ui.label(RichText::new(t(K::PasswordLabel)).color(MUTED).size(11.0));
                     ui.horizontal(|ui| {
-                        let pass = self.shared.password.lock().unwrap().clone();
-                        ui.label(RichText::new(pass).size(26.0).strong().monospace());
+                        ui.label(RichText::new(&pass).size(26.0).strong().monospace());
+                        self.copy_button(ui, 2, pass.clone());
                         if ui.button(t(K::NewPw)).on_hover_text(t(K::NewPwHint)).clicked() {
                             *self.shared.password.lock().unwrap() = new_password();
                         }
                     });
+                    if let Some(id) = self.my_id.clone() {
+                        // One line to send by chat; pasting it into the partner ID field fills both fields
+                        self.copy_button(ui, 3, tf(K::Invite, &[&format_id(&id), &pass]));
+                    }
                     ui.add_space(8.0);
                     let mut allow = self.shared.allow_control.load(Ordering::Relaxed);
                     if ui.checkbox(&mut allow, t(K::AllowControl)).changed() {
@@ -355,6 +394,15 @@ impl App {
                     ui.label(RichText::new(t(K::PasswordLabel)).color(MUTED).size(11.0));
                     let r2 = ui.add(egui::TextEdit::singleline(&mut self.partner_pass).password(true).hint_text(t(K::PasswordHint)).desired_width(f32::INFINITY).font(egui::TextStyle::Heading));
                     ui.add_space(8.0);
+                    // Pasted a whole invite ("Uniview ID: 123 456 789  Password: abc123") into either field
+                    if r1.changed() || r2.changed() {
+                        for text in [self.partner_id.clone(), self.partner_pass.clone()] {
+                            if let Some((id, pw)) = parse_invite(&text) {
+                                self.partner_id = format_id(&id);
+                                self.partner_pass = pw;
+                            }
+                        }
+                    }
                     let enter = (r1.lost_focus() || r2.lost_focus()) && ui.input(|i| i.key_pressed(Key::Enter));
                     let btn = egui::Button::new(RichText::new(if self.connecting { t(K::Connecting) } else { t(K::Connect) }).strong().size(15.0).color(Color32::WHITE))
                         .fill(BLUE)
@@ -545,6 +593,23 @@ impl App {
         }
     }
 
+    /// "Copy" button that shows "Copied" for a moment after being clicked. `which` tells buttons apart.
+    fn copy_button(&mut self, ui: &mut egui::Ui, which: u8, text: String) {
+        let recent = matches!(self.copied, Some((w, at)) if w == which && at.elapsed().as_secs_f32() < 1.5);
+        let label = match (which, recent) {
+            (_, true) => t(K::Copied),
+            (3, false) => t(K::CopyInvite),
+            _ => t(K::Copy),
+        };
+        if ui.button(label).clicked() {
+            ui.ctx().copy_text(text);
+            self.copied = Some((which, std::time::Instant::now()));
+        }
+        if recent {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(300));
+        }
+    }
+
     fn language_picker(&mut self, ui: &mut egui::Ui) {
         let cur = i18n::current();
         let mut chosen = None;
@@ -608,5 +673,21 @@ impl eframe::App for App {
             Mode::Home => self.ui_home(ui),
             Mode::Viewer { .. } => self.ui_viewer(ui),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn invite_parsing() {
+        let ok = |s: &str| parse_invite(s).map(|(a, b)| format!("{a}/{b}"));
+        assert_eq!(ok("Uniview ID: 713 448 023  Password: bfx3n8").as_deref(), Some("713448023/bfx3n8"));
+        assert_eq!(ok("Uniview ID：713 448 023  密码：bfx3n8").as_deref(), Some("713448023/bfx3n8"));
+        assert_eq!(ok("Uniview ID: 713 448 023  Mật khẩu: 234567").as_deref(), Some("713448023/234567"));
+        assert_eq!(ok("Uniview ID: 713 448 023  Пароль: ab12cd").as_deref(), Some("713448023/ab12cd"));
+        assert_eq!(ok("713 448 023"), None);
+        assert_eq!(ok("713448023"), None);
+        assert_eq!(ok("bfx3n8"), None);
     }
 }

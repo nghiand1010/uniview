@@ -1,12 +1,12 @@
 [package]
 name = "uniview"
-version = "0.3.0"
+version = "0.3.1"
 edition = "2021"
 description = "Free, cross-platform remote desktop control"
 license = "MIT"
 
 [dependencies]
-eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "wayland", "x11"] }
+eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "wayland", "x11", "clipboard", "links"] }
 egui = "0.38"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net"] }
 tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
