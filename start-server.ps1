@@ -1,4 +1,4 @@
-﻿﻿# Bật máy chủ Uniview trên máy này và đưa ra Internet bằng Cloudflare Quick Tunnel.
+﻿# Bật máy chủ Uniview trên máy này và đưa ra Internet bằng Cloudflare Quick Tunnel.
 # Chạy:  powershell -ExecutionPolicy Bypass -File .\start-server.ps1
 # Mỗi lần chạy, Quick Tunnel sinh địa chỉ MỚI. Script sẽ:
 #   - ghi địa chỉ vào app\config.json (cho bản chạy từ mã nguồn)
