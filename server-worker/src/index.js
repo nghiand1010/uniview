@@ -89,7 +89,7 @@ export class Hub extends DurableObject {
       // Controller requests a connection -> forward the password for the controlled machine to verify itself
       case "connect":
         if (!target) {
-          this.send(ws, { type: "connect-response", from: to, ok: false, reason: "ID không tồn tại hoặc đang offline" });
+          this.send(ws, { type: "connect-response", from: to, ok: false, code: "offline", reason: "ID không tồn tại hoặc đang offline" });
           return;
         }
         this.send(target, { type: "connect-request", from: me.id, password: String(msg.password ?? "").slice(0, 64) });

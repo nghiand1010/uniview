@@ -1,7 +1,8 @@
 //! Network core: signaling server connection, connect-request handling, WebRTC session setup.
 
 use crate::proto::{Input, Reassembler};
-use crate::{clipboard, config, inject, video};
+use crate::i18n::{t, tf, K};
+use crate::{clipboard, config, i18n, inject, video};
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
@@ -111,15 +112,15 @@ impl Core {
     }
 
     async fn on_server_message(&mut self, msg: Value) {
-        let t = msg["type"].as_str().unwrap_or("");
+        let kind = msg["type"].as_str().unwrap_or("");
         let from = msg["from"].as_str().unwrap_or("").to_string();
-        match t {
+        match kind {
             "registered" => {
                 if let Some(id) = msg["id"].as_str() {
                     config::save_id(id);
                     self.my_id = Some(id.to_string());
                     self.emit(CoreEvent::Registered(id.to_string()));
-                    self.emit(CoreEvent::Server { text: "Sẵn sàng kết nối (đã kết nối máy chủ)".into(), ok: true });
+                    self.emit(CoreEvent::Server { text: t(K::Ready).into(), ok: true });
                 }
             }
             "connect-request" => self.on_connect_request(from, msg["password"].as_str().unwrap_or("")).await,
@@ -129,7 +130,13 @@ impl Core {
                 }
                 self.pending_connect = None;
                 if msg["ok"].as_bool() != Some(true) {
-                    let r = msg["reason"].as_str().unwrap_or("Bị từ chối").to_string();
+                    // Prefer the reason code (translated here); fall back to the sender's text
+                    let r = msg["code"]
+                        .as_str()
+                        .and_then(i18n::reason_for_code)
+                        .map(str::to_string)
+                        .or_else(|| msg["reason"].as_str().map(str::to_string))
+                        .unwrap_or_else(|| t(K::Rejected).into());
                     self.emit(CoreEvent::ConnectError(r));
                     return;
                 }
@@ -138,7 +145,7 @@ impl Core {
                         self.session = Some(s);
                         self.emit(CoreEvent::ViewerStarted(from));
                     }
-                    Err(e) => self.emit(CoreEvent::ConnectError(format!("Lỗi WebRTC: {e}"))),
+                    Err(e) => self.emit(CoreEvent::ConnectError(tf(K::WebrtcError, &[&e]))),
                 }
             }
             "signal" => {
@@ -162,12 +169,12 @@ impl Core {
                 }
                 .await;
                 if let Err(e) = res {
-                    self.end_session(Some(format!("Lỗi thiết lập kết nối: {e}")), true).await;
+                    self.end_session(Some(tf(K::SetupError, &[&e])), true).await;
                 }
             }
             "bye" => {
                 if self.session.as_ref().map(|s| s.peer == from).unwrap_or(false) {
-                    self.end_session(Some("Đối tác đã ngắt kết nối".into()), false).await;
+                    self.end_session(Some(t(K::PeerLeft).into()), false).await;
                 }
             }
             _ => {}
@@ -175,15 +182,16 @@ impl Core {
     }
 
     async fn on_connect_request(&mut self, from: String, password: &str) {
-        let reject = |me: &Self, reason: &str| {
-            me.send(json!({"type": "connect-response", "to": from, "ok": false, "reason": reason}));
+        // "code" lets the other side show the reason in its own language; "reason" is for older versions
+        let reject = |me: &Self, code: &str, key: K| {
+            me.send(json!({"type": "connect-response", "to": from, "ok": false, "code": code, "reason": t(key)}));
         };
         if self.session.is_some() {
-            return reject(self, "Máy đối tác đang trong một phiên khác");
+            return reject(self, "busy", K::PeerBusy);
         }
         if let Some(t) = self.locked_until {
             if std::time::Instant::now() < t {
-                return reject(self, "Sai mật khẩu quá nhiều lần, thử lại sau 1 phút");
+                return reject(self, "locked", K::Locked);
             }
         }
         let ok = *self.shared.password.lock().unwrap() == password;
@@ -193,7 +201,7 @@ impl Core {
                 self.failed_attempts = 0;
                 self.locked_until = Some(std::time::Instant::now() + Duration::from_secs(60));
             }
-            return reject(self, "Sai mật khẩu");
+            return reject(self, "bad_password", K::BadPassword);
         }
         self.failed_attempts = 0;
         self.send(json!({"type": "connect-response", "to": from, "ok": true}));
@@ -218,10 +226,10 @@ impl Core {
             let peer = peer.clone();
             if role == Role::Viewer {
                 let text = match st {
-                    RTCPeerConnectionState::Connecting => "Đang thiết lập kết nối…",
-                    RTCPeerConnectionState::Connected => "Đã kết nối",
-                    RTCPeerConnectionState::Disconnected => "Kết nối chập chờn…",
-                    RTCPeerConnectionState::Failed => "Kết nối thất bại",
+                    RTCPeerConnectionState::Connecting => t(K::StConnecting),
+                    RTCPeerConnectionState::Connected => t(K::StConnected),
+                    RTCPeerConnectionState::Disconnected => t(K::StUnstable),
+                    RTCPeerConnectionState::Failed => t(K::StFailed),
                     _ => "",
                 };
                 if !text.is_empty() {
@@ -232,7 +240,7 @@ impl Core {
             if st == RTCPeerConnectionState::Failed {
                 let _ = internal.send(Internal::PeerGone(
                     peer,
-                    "Không thể kết nối trực tiếp tới đối tác (có thể cần TURN server)".into(),
+                    t(K::NoDirect).into(),
                 ));
             }
             Box::pin(async {})
@@ -372,7 +380,7 @@ impl Core {
         match cmd {
             UiCmd::Connect { id, password } => {
                 if self.session.is_some() {
-                    return self.emit(CoreEvent::ConnectError("Đang trong một phiên khác".into()));
+                    return self.emit(CoreEvent::ConnectError(t(K::InOtherSession).into()));
                 }
                 self.pending_connect = Some(id.clone());
                 self.send(json!({"type": "connect", "to": id, "password": password}));
@@ -417,7 +425,7 @@ impl Core {
             Internal::PeerGone(peer, reason) if reason == "__timeout" => {
                 if self.pending_connect.as_deref() == Some(&peer) && self.session.is_none() {
                     self.pending_connect = None;
-                    self.emit(CoreEvent::ConnectError("Hết thời gian chờ phản hồi".into()));
+                    self.emit(CoreEvent::ConnectError(t(K::Timeout).into()));
                 }
             }
             Internal::PeerGone(peer, reason) => {
@@ -453,7 +461,7 @@ async fn gather(pc: &Arc<RTCPeerConnection>, desc: RTCSessionDescription) -> any
     let mut done = pc.gathering_complete_promise().await;
     pc.set_local_description(desc).await?;
     let _ = tokio::time::timeout(Duration::from_secs(5), done.recv()).await;
-    pc.local_description().await.ok_or_else(|| anyhow::anyhow!("không có local description"))
+    pc.local_description().await.ok_or_else(|| anyhow::anyhow!("no local description"))
 }
 
 /// Main loop of the core, runs for the lifetime of the app.
@@ -470,21 +478,21 @@ pub async fn run(
             let _ = ui.send(CoreEvent::Server { text, ok });
             shared.ctx.request_repaint();
         };
-        emit("Đang tìm máy chủ…".into(), false);
+        emit(t(K::FindingServer).into(), false);
         let url = tokio::task::spawn_blocking(config::resolve_server).await.unwrap_or_default();
-        emit(format!("Đang kết nối {url}…"), false);
+        emit(tf(K::ConnectingTo, &[&url]), false);
 
         let conn = tokio::time::timeout(Duration::from_secs(15), tokio_tungstenite::connect_async(url.as_str())).await;
         let ws = match conn {
             Ok(Ok((ws, _))) => ws,
             Ok(Err(e)) => {
-                emit(format!("Không kết nối được máy chủ ({e}), thử lại sau {backoff}s"), false);
+                emit(tf(K::ServerFail, &[&e, &backoff]), false);
                 wait_or_reconnect(&mut cmd_rx, backoff).await;
                 backoff = (backoff * 2).min(30);
                 continue;
             }
             Err(_) => {
-                emit(format!("Máy chủ không phản hồi, thử lại sau {backoff}s"), false);
+                emit(tf(K::ServerNoResp, &[&backoff]), false);
                 wait_or_reconnect(&mut cmd_rx, backoff).await;
                 backoff = (backoff * 2).min(30);
                 continue;
@@ -515,26 +523,26 @@ pub async fn run(
                     Some(Ok(Message::Text(t))) => {
                         if let Ok(v) = serde_json::from_str::<Value>(&t) { core.on_server_message(v).await; }
                     }
-                    Some(Ok(Message::Close(_))) | None => break "Mất kết nối máy chủ",
-                    Some(Err(_)) => break "Mất kết nối máy chủ",
+                    Some(Ok(Message::Close(_))) | None => break K::ServerLost,
+                    Some(Err(_)) => break K::ServerLost,
                     _ => {}
                 },
                 Some(v) = out_rx.recv() => {
-                    if sink.send(Message::Text(v.to_string().into())).await.is_err() { break "Mất kết nối máy chủ"; }
+                    if sink.send(Message::Text(v.to_string().into())).await.is_err() { break K::ServerLost; }
                 }
                 Some(c) = cmd_rx.recv() => {
-                    if matches!(c, UiCmd::Reconnect) { break "Đang kết nối lại…"; }
+                    if matches!(c, UiCmd::Reconnect) { break K::Reconnecting; }
                     core.on_cmd(c).await;
                 }
                 Some(i) = internal_rx.recv() => core.on_internal(i).await,
                 _ = ping.tick() => {
-                    if sink.send(Message::Ping(Vec::new().into())).await.is_err() { break "Mất kết nối máy chủ"; }
+                    if sink.send(Message::Ping(Vec::new().into())).await.is_err() { break K::ServerLost; }
                 }
             }
         };
         my_id = core.my_id.clone();
-        core.end_session(Some(reason.into()), false).await;
-        emit(format!("{reason}, đang thử lại…"), false);
+        core.end_session(Some(t(reason).into()), false).await;
+        emit(t(reason).into(), false);
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
 }

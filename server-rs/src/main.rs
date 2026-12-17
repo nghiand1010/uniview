@@ -217,7 +217,7 @@ fn on_message(state: &Shared, tx: &UnboundedSender<Message>, conn: u64, my_id: &
         // Controller requests a connection -> forward the password for the controlled machine to verify itself
         "connect" => {
             if !target_online || to == me {
-                st.send(&me, json!({"type": "connect-response", "from": to, "ok": false, "reason": "ID không tồn tại hoặc đang offline"}));
+                st.send(&me, json!({"type": "connect-response", "from": to, "ok": false, "code": "offline", "reason": "ID không tồn tại hoặc đang offline"}));
                 return;
             }
             let password: String = msg["password"].as_str().unwrap_or("").chars().take(64).collect();

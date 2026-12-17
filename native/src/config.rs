@@ -77,3 +77,12 @@ fn now_secs() -> u64 {
         .map(|d| d.as_secs())
         .unwrap_or(0)
 }
+
+/// Saved UI language code ("en", "vi", ...), if the user picked one.
+pub fn load_lang() -> Option<String> {
+    read("lang")
+}
+
+pub fn save_lang(code: &str) {
+    write("lang", code);
+}

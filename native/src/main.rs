@@ -4,11 +4,13 @@
 mod clipboard;
 mod config;
 mod core;
+mod i18n;
 mod inject;
 mod proto;
 mod video;
 
 use crate::core::{CoreEvent, Shared, UiCmd};
+use crate::i18n::{t, tf, Lang, K};
 use egui::{Color32, Key, Modifiers, RichText, Vec2};
 use proto::Input;
 use rand::Rng;
@@ -51,9 +53,11 @@ fn format_id(id: &str) -> String {
         .join(" ")
 }
 
-/// Add system fonts as fallbacks to fully render Vietnamese text.
-fn setup_fonts(ctx: &egui::Context) {
-    let candidates = [
+/// Load system fonts: a Latin/Vietnamese/Cyrillic font first, then CJK fonts as fallbacks.
+/// CJK fonts are large, so only the ones needed are loaded: the current language's,
+/// or all of them once the language picker is opened (to show the language names).
+fn setup_fonts(ctx: &egui::Context, lang: Lang, all_cjk: bool) {
+    const MAIN: &[&str] = &[
         "C:\\Windows\\Fonts\\segoeui.ttf",
         "/System/Library/Fonts/Supplemental/Arial.ttf",
         "/Library/Fonts/Arial.ttf",
@@ -61,14 +65,52 @@ fn setup_fonts(ctx: &egui::Context) {
         "/usr/share/fonts/TTF/DejaVuSans.ttf",
         "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
     ];
+    const NOTO_CJK: &[&str] = &[
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
+        "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+    ];
+    let cjk = |l: Lang| -> Vec<&'static str> {
+        let own: &[&str] = match l {
+            Lang::Zh => &["C:\\Windows\\Fonts\\msyh.ttc", "C:\\Windows\\Fonts\\simsun.ttc", "/System/Library/Fonts/Hiragino Sans GB.ttc"],
+            Lang::Ja => &["C:\\Windows\\Fonts\\YuGothM.ttc", "C:\\Windows\\Fonts\\meiryo.ttc", "C:\\Windows\\Fonts\\msgothic.ttc", "/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc"],
+            Lang::Ko => &["C:\\Windows\\Fonts\\malgun.ttf", "C:\\Windows\\Fonts\\gulim.ttc", "/System/Library/Fonts/AppleSDGothicNeo.ttc"],
+            _ => &[],
+        };
+        own.iter().chain(NOTO_CJK).copied().collect()
+    };
+
     let mut fonts = egui::FontDefinitions::default();
-    for path in candidates {
-        if let Ok(bytes) = std::fs::read(path) {
-            fonts.font_data.insert("system".into(), egui::FontData::from_owned(bytes).into());
-            for fam in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
-                fonts.families.entry(fam).or_default().insert(0, "system".into());
+    let mut add = |name: String, path: &str, first: bool| -> bool {
+        let Ok(bytes) = std::fs::read(path) else { return false };
+        fonts.font_data.insert(name.clone(), egui::FontData::from_owned(bytes).into());
+        for fam in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+            let list = fonts.families.entry(fam).or_default();
+            if first {
+                list.insert(0, name.clone());
+            } else {
+                list.push(name.clone());
             }
-            break;
+        }
+        true
+    };
+    MAIN.iter().any(|p| add("system".into(), p, true));
+
+    // The current language's CJK font goes first among the fallbacks (right glyph shapes for ja/zh/ko)
+    let mut wanted: Vec<Lang> = Vec::new();
+    if lang.is_cjk() {
+        wanted.push(lang);
+    }
+    if all_cjk {
+        wanted.extend([Lang::Zh, Lang::Ja, Lang::Ko].into_iter().filter(|l| *l != lang));
+    }
+    let mut loaded: Vec<&str> = Vec::new();
+    for l in wanted {
+        if let Some(path) = cjk(l).into_iter().find(|p| std::path::Path::new(p).exists()) {
+            if !loaded.contains(&path) && add(format!("cjk-{}", l.code()), path, false) {
+                loaded.push(path);
+            }
         }
     }
     ctx.set_fonts(fonts);
@@ -100,11 +142,17 @@ struct App {
     /// Testing: UNIVIEW_CONNECT=ID:PASSWORD auto-connects once ready
     auto_connect: Option<(String, String)>,
     server_override: String,
+    /// All CJK fonts loaded (needed to show language names in the picker)
+    all_cjk_fonts: bool,
 }
 
 impl App {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        setup_fonts(&cc.egui_ctx);
+        // Versions before 0.3 were Vietnamese-only: keep Vietnamese for people upgrading (they already have an ID)
+        let saved = config::load_lang().or_else(|| config::load_id().map(|_| "vi".to_string()));
+        let lang = i18n::detect(saved);
+        i18n::set(lang);
+        setup_fonts(&cc.egui_ctx, lang, false);
         let mut visuals = egui::Visuals::dark();
         visuals.panel_fill = BG;
         visuals.window_fill = CARD;
@@ -141,7 +189,7 @@ impl App {
             cmd: cmd_tx,
             events: ev_rx,
             my_id: config::load_id(),
-            server_text: "Đang khởi động…".into(),
+            server_text: t(K::Starting).into(),
             server_ok: false,
             partner_id: String::new(),
             partner_pass: String::new(),
@@ -156,6 +204,7 @@ impl App {
             show_settings: false,
             auto_connect: std::env::var("UNIVIEW_CONNECT").ok().and_then(|v| v.split_once(':').map(|(a, b)| (a.to_string(), b.to_string()))),
             server_override: config::load_server_override(),
+            all_cjk_fonts: false,
         }
     }
 
@@ -187,7 +236,7 @@ impl App {
                     self.connecting = false;
                     self.error.clear();
                     self.texture = None;
-                    self.mode = Mode::Viewer { peer, state: "Đang thiết lập kết nối…".into() };
+                    self.mode = Mode::Viewer { peer, state: t(K::StConnecting).into() };
                 }
                 CoreEvent::ViewerState(s) => {
                     log::info!("viewer state: {s}");
@@ -233,15 +282,15 @@ impl App {
         let id: String = self.partner_id.chars().filter(|c| c.is_ascii_digit()).collect();
         self.error.clear();
         if id.len() != 9 {
-            self.error = "ID phải gồm 9 chữ số".into();
+            self.error = t(K::IdMust9).into();
             return;
         }
         if Some(&id) == self.my_id.as_ref() {
-            self.error = "Không thể tự kết nối vào chính mình".into();
+            self.error = t(K::NotSelf).into();
             return;
         }
         if !self.server_ok {
-            self.error = "Chưa kết nối được máy chủ".into();
+            self.error = t(K::NoServer).into();
             return;
         }
         self.connecting = true;
@@ -254,7 +303,7 @@ impl App {
             ui.horizontal(|ui| {
                 let (rect, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
                 ui.painter().circle_filled(rect.center(), 4.0, if self.server_ok { GREEN } else { Color32::from_rgb(245, 158, 11) });
-                ui.label(RichText::new(&self.server_text).color(MUTED).size(12.0));
+                ui.label(RichText::new(if self.server_ok { t(K::Ready) } else { self.server_text.as_str() }).color(MUTED).size(12.0));
             });
         });
 
@@ -262,51 +311,52 @@ impl App {
             ui.add_space(12.0);
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Uniview").size(24.0).strong());
-                ui.label(RichText::new("Điều khiển máy tính từ xa · miễn phí · mã nguồn mở").color(MUTED));
+                ui.label(RichText::new(t(K::Tagline)).color(MUTED));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| self.language_picker(ui));
             });
             ui.add_space(12.0);
 
             let w = (ui.available_width() - 16.0) / 2.0;
             ui.horizontal_top(|ui| {
                 card(ui, w, |ui| {
-                    ui.label(RichText::new("Cho phép điều khiển").size(17.0).strong());
-                    ui.label(RichText::new("Gửi ID và mật khẩu này cho người hỗ trợ bạn.").color(MUTED));
+                    ui.label(RichText::new(t(K::AllowTitle)).size(17.0).strong());
+                    ui.label(RichText::new(t(K::AllowDesc)).color(MUTED));
                     ui.add_space(8.0);
-                    ui.label(RichText::new("ID CỦA BẠN").color(MUTED).size(11.0));
+                    ui.label(RichText::new(t(K::YourId)).color(MUTED).size(11.0));
                     let id = self.my_id.as_deref().map(format_id).unwrap_or_else(|| "— — —".into());
                     ui.label(RichText::new(id).size(30.0).strong());
                     ui.add_space(4.0);
-                    ui.label(RichText::new("MẬT KHẨU").color(MUTED).size(11.0));
+                    ui.label(RichText::new(t(K::PasswordLabel)).color(MUTED).size(11.0));
                     ui.horizontal(|ui| {
                         let pass = self.shared.password.lock().unwrap().clone();
                         ui.label(RichText::new(pass).size(26.0).strong().monospace());
-                        if ui.button("Đổi").on_hover_text("Tạo mật khẩu mới").clicked() {
+                        if ui.button(t(K::NewPw)).on_hover_text(t(K::NewPwHint)).clicked() {
                             *self.shared.password.lock().unwrap() = new_password();
                         }
                     });
                     ui.add_space(8.0);
                     let mut allow = self.shared.allow_control.load(Ordering::Relaxed);
-                    if ui.checkbox(&mut allow, "Cho phép điều khiển chuột và bàn phím (bỏ chọn = chỉ xem)").changed() {
+                    if ui.checkbox(&mut allow, t(K::AllowControl)).changed() {
                         self.shared.allow_control.store(allow, Ordering::Relaxed);
                     }
                     if cfg!(target_os = "macos") {
-                        ui.label(RichText::new("macOS: cần cấp quyền Screen Recording và Accessibility cho Uniview.").color(Color32::from_rgb(251, 191, 36)).size(12.0));
+                        ui.label(RichText::new(t(K::MacPerm)).color(Color32::from_rgb(251, 191, 36)).size(12.0));
                     }
                     if cfg!(target_os = "linux") && std::env::var("XDG_SESSION_TYPE").map(|s| s == "wayland").unwrap_or(false) {
-                        ui.label(RichText::new("Đang dùng Wayland: hãy đăng nhập bằng \"Ubuntu on Xorg\" để được điều khiển.").color(Color32::from_rgb(251, 191, 36)).size(12.0));
+                        ui.label(RichText::new(t(K::Wayland)).color(Color32::from_rgb(251, 191, 36)).size(12.0));
                     }
                 });
                 card(ui, w, |ui| {
-                    ui.label(RichText::new("Điều khiển máy khác").size(17.0).strong());
-                    ui.label(RichText::new("Nhập ID và mật khẩu của máy đối tác.").color(MUTED));
+                    ui.label(RichText::new(t(K::ControlTitle)).size(17.0).strong());
+                    ui.label(RichText::new(t(K::ControlDesc)).color(MUTED));
                     ui.add_space(8.0);
-                    ui.label(RichText::new("ID ĐỐI TÁC").color(MUTED).size(11.0));
+                    ui.label(RichText::new(t(K::PartnerId)).color(MUTED).size(11.0));
                     let r1 = ui.add(egui::TextEdit::singleline(&mut self.partner_id).hint_text("123 456 789").desired_width(f32::INFINITY).font(egui::TextStyle::Heading));
-                    ui.label(RichText::new("MẬT KHẨU").color(MUTED).size(11.0));
-                    let r2 = ui.add(egui::TextEdit::singleline(&mut self.partner_pass).password(true).hint_text("Mật khẩu").desired_width(f32::INFINITY).font(egui::TextStyle::Heading));
+                    ui.label(RichText::new(t(K::PasswordLabel)).color(MUTED).size(11.0));
+                    let r2 = ui.add(egui::TextEdit::singleline(&mut self.partner_pass).password(true).hint_text(t(K::PasswordHint)).desired_width(f32::INFINITY).font(egui::TextStyle::Heading));
                     ui.add_space(8.0);
                     let enter = (r1.lost_focus() || r2.lost_focus()) && ui.input(|i| i.key_pressed(Key::Enter));
-                    let btn = egui::Button::new(RichText::new(if self.connecting { "Đang kết nối…" } else { "Kết nối" }).strong().size(15.0).color(Color32::WHITE))
+                    let btn = egui::Button::new(RichText::new(if self.connecting { t(K::Connecting) } else { t(K::Connect) }).strong().size(15.0).color(Color32::WHITE))
                         .fill(BLUE)
                         .min_size(egui::vec2(ui.available_width(), 38.0));
                     if (ui.add_enabled(!self.connecting, btn).clicked() || enter) && !self.connecting {
@@ -319,11 +369,11 @@ impl App {
             });
 
             ui.add_space(12.0);
-            ui.collapsing(RichText::new("Cài đặt máy chủ").color(MUTED), |ui| {
-                ui.label(RichText::new("Để trống = tự động lấy địa chỉ máy chủ mới nhất từ GitHub.").color(MUTED).size(12.0));
+            ui.collapsing(RichText::new(t(K::ServerSettings)).color(MUTED), |ui| {
+                ui.label(RichText::new(t(K::ServerHint)).color(MUTED).size(12.0));
                 ui.horizontal(|ui| {
-                    ui.add(egui::TextEdit::singleline(&mut self.server_override).hint_text("wss://… (tuỳ chọn)").desired_width(420.0));
-                    if ui.button("Lưu và kết nối lại").clicked() {
+                    ui.add(egui::TextEdit::singleline(&mut self.server_override).hint_text(t(K::Optional)).desired_width(420.0));
+                    if ui.button(t(K::SaveReconnect)).clicked() {
                         config::save_server_override(&self.server_override);
                         let _ = self.cmd.send(UiCmd::Reconnect);
                     }
@@ -352,14 +402,14 @@ impl App {
         let mut disconnect = false;
         egui::Panel::top("toolbar").frame(egui::Frame::new().fill(CARD).inner_margin(6.0)).show(root, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new(format!("Đang điều khiển {}", format_id(&peer))).strong());
+                ui.label(RichText::new(tf(K::Controlling, &[&format_id(&peer)])).strong());
                 ui.label(RichText::new(&state).color(MUTED));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.add(egui::Button::new(RichText::new("Ngắt kết nối").color(Color32::WHITE)).fill(RED)).clicked() {
+                    if ui.add(egui::Button::new(RichText::new(t(K::Disconnect)).color(Color32::WHITE)).fill(RED)).clicked() {
                         disconnect = true;
                     }
                     let full = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
-                    if ui.button(if full { "Thoát toàn màn hình" } else { "Toàn màn hình" }).clicked() {
+                    if ui.button(if full { t(K::ExitFullscreen) } else { t(K::Fullscreen) }).clicked() {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!full));
                     }
                 });
@@ -495,6 +545,30 @@ impl App {
         }
     }
 
+    fn language_picker(&mut self, ui: &mut egui::Ui) {
+        let cur = i18n::current();
+        let mut chosen = None;
+        let combo = egui::ComboBox::from_id_salt("language")
+            .selected_text(cur.native_name())
+            .show_ui(ui, |ui| {
+                for l in i18n::ALL {
+                    if ui.selectable_label(l == cur, l.native_name()).clicked() {
+                        chosen = Some(l);
+                    }
+                }
+            });
+        if combo.response.clicked() && !self.all_cjk_fonts {
+            self.all_cjk_fonts = true;
+            setup_fonts(ui.ctx(), cur, true);
+        }
+        ui.label(RichText::new(t(K::Language)).color(MUTED));
+        if let Some(l) = chosen.filter(|l| *l != cur) {
+            i18n::set(l);
+            config::save_lang(l.code());
+            setup_fonts(ui.ctx(), l, self.all_cjk_fonts);
+        }
+    }
+
     fn tap(&self, k: &str) {
         self.send_input(Input::Key { k: k.into(), down: true });
         self.send_input(Input::Key { k: k.into(), down: false });
@@ -504,8 +578,8 @@ impl App {
         let Some(peer) = self.hosting.clone() else { return };
         egui::Panel::top("host").frame(egui::Frame::new().fill(Color32::from_rgb(127, 29, 29)).inner_margin(6.0)).show(root, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new(format!("● Máy của bạn đang được điều khiển bởi {}", format_id(&peer))).color(Color32::WHITE).strong());
-                if ui.add(egui::Button::new(RichText::new("Ngắt kết nối").color(Color32::WHITE)).fill(RED)).clicked() {
+                ui.label(RichText::new(tf(K::BeingControlled, &[&format_id(&peer)])).color(Color32::WHITE).strong());
+                if ui.add(egui::Button::new(RichText::new(t(K::Disconnect)).color(Color32::WHITE)).fill(RED)).clicked() {
                     let _ = self.cmd.send(UiCmd::Disconnect);
                 }
             });

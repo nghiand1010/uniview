@@ -1,6 +1,6 @@
 [package]
 name = "uniview"
-version = "0.2.2"
+version = "0.3.0"
 edition = "2021"
 description = "Free, cross-platform remote desktop control"
 license = "MIT"
@@ -24,6 +24,7 @@ rand = "0.8"
 anyhow = "1"
 log = "0.4"
 env_logger = "0.11"
+sys-locale = "0.3"
 arboard = { version = "3", features = ["image-data", "wayland-data-control"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 

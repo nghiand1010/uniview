@@ -1,0 +1,257 @@
+//! User interface translations.
+//!
+//! `t(K::...)` returns the text in the current language; `tf` fills `{0}`, `{1}`… placeholders.
+//! To add a language: add a variant to `Lang`, append it to `ALL`, and add one column to every row of `row()`.
+
+use std::sync::atomic::{AtomicU8, Ordering};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Lang {
+    En,
+    Vi,
+    Zh,
+    Ja,
+    Ko,
+    Es,
+    Fr,
+    De,
+    Pt,
+    Ru,
+    Id,
+}
+
+/// Column order of every translation row.
+pub const ALL: [Lang; 11] = [Lang::En, Lang::Vi, Lang::Zh, Lang::Ja, Lang::Ko, Lang::Es, Lang::Fr, Lang::De, Lang::Pt, Lang::Ru, Lang::Id];
+
+impl Lang {
+    pub fn code(self) -> &'static str {
+        match self {
+            Lang::En => "en",
+            Lang::Vi => "vi",
+            Lang::Zh => "zh",
+            Lang::Ja => "ja",
+            Lang::Ko => "ko",
+            Lang::Es => "es",
+            Lang::Fr => "fr",
+            Lang::De => "de",
+            Lang::Pt => "pt",
+            Lang::Ru => "ru",
+            Lang::Id => "id",
+        }
+    }
+
+    /// The language's name written in that language (shown in the picker).
+    pub fn native_name(self) -> &'static str {
+        match self {
+            Lang::En => "English",
+            Lang::Vi => "Tiếng Việt",
+            Lang::Zh => "简体中文",
+            Lang::Ja => "日本語",
+            Lang::Ko => "한국어",
+            Lang::Es => "Español",
+            Lang::Fr => "Français",
+            Lang::De => "Deutsch",
+            Lang::Pt => "Português (Brasil)",
+            Lang::Ru => "Русский",
+            Lang::Id => "Bahasa Indonesia",
+        }
+    }
+
+    /// Accepts codes like "vi", "vi-VN", "zh_CN", "pt-BR".
+    pub fn from_code(code: &str) -> Option<Lang> {
+        let lower = code.trim().to_ascii_lowercase();
+        let prefix = lower.split(['-', '_', '.']).next().unwrap_or("");
+        ALL.into_iter().find(|l| l.code() == prefix)
+    }
+
+    /// Needs a CJK font to render.
+    pub fn is_cjk(self) -> bool {
+        matches!(self, Lang::Zh | Lang::Ja | Lang::Ko)
+    }
+
+    fn index(self) -> usize {
+        ALL.iter().position(|l| *l == self).unwrap_or(0)
+    }
+}
+
+static CURRENT: AtomicU8 = AtomicU8::new(0);
+
+pub fn set(lang: Lang) {
+    CURRENT.store(lang.index() as u8, Ordering::Relaxed);
+}
+
+pub fn current() -> Lang {
+    ALL.get(CURRENT.load(Ordering::Relaxed) as usize).copied().unwrap_or(Lang::En)
+}
+
+/// Saved choice, else the operating system's language, else English.
+pub fn detect(saved: Option<String>) -> Lang {
+    saved
+        .as_deref()
+        .and_then(Lang::from_code)
+        .or_else(|| sys_locale::get_locale().as_deref().and_then(Lang::from_code))
+        .unwrap_or(Lang::En)
+}
+
+pub fn t(k: K) -> &'static str {
+    row(k)[current().index()]
+}
+
+pub fn tf(k: K, args: &[&dyn std::fmt::Display]) -> String {
+    let mut s = t(k).to_string();
+    for (i, a) in args.iter().enumerate() {
+        s = s.replace(&format!("{{{i}}}"), &a.to_string());
+    }
+    s
+}
+
+/// Rejection codes sent between peers / by the server, translated on the receiving side.
+pub fn reason_for_code(code: &str) -> Option<&'static str> {
+    Some(t(match code {
+        "busy" => K::PeerBusy,
+        "locked" => K::Locked,
+        "bad_password" => K::BadPassword,
+        "offline" => K::Offline,
+        _ => return None,
+    }))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum K {
+    Ready,
+    Rejected,
+    WebrtcError,
+    SetupError,
+    PeerLeft,
+    PeerBusy,
+    Locked,
+    BadPassword,
+    Offline,
+    StConnecting,
+    StConnected,
+    StUnstable,
+    StFailed,
+    NoDirect,
+    InOtherSession,
+    Timeout,
+    FindingServer,
+    ConnectingTo,
+    ServerFail,
+    ServerNoResp,
+    ServerLost,
+    Reconnecting,
+    Starting,
+    IdMust9,
+    NotSelf,
+    NoServer,
+    Tagline,
+    AllowTitle,
+    AllowDesc,
+    YourId,
+    PasswordLabel,
+    NewPw,
+    NewPwHint,
+    AllowControl,
+    MacPerm,
+    Wayland,
+    ControlTitle,
+    ControlDesc,
+    PartnerId,
+    PasswordHint,
+    Connecting,
+    Connect,
+    ServerSettings,
+    ServerHint,
+    Optional,
+    SaveReconnect,
+    Controlling,
+    Disconnect,
+    ExitFullscreen,
+    Fullscreen,
+    BeingControlled,
+    Language,
+}
+
+#[rustfmt::skip]
+fn row(k: K) -> [&'static str; 11] {
+    //       en, vi, zh, ja, ko, es, fr, de, pt, ru, id
+    match k {
+        K::Ready => ["Ready (connected to server)", "Sẵn sàng kết nối (đã kết nối máy chủ)", "就绪（已连接服务器）", "準備完了（サーバーに接続済み）", "준비됨 (서버에 연결됨)", "Listo (conectado al servidor)", "Prêt (connecté au serveur)", "Bereit (mit Server verbunden)", "Pronto (conectado ao servidor)", "Готово (подключено к серверу)", "Siap (terhubung ke server)"],
+        K::Rejected => ["Rejected", "Bị từ chối", "被拒绝", "拒否されました", "거부됨", "Rechazado", "Refusé", "Abgelehnt", "Recusado", "Отклонено", "Ditolak"],
+        K::WebrtcError => ["WebRTC error: {0}", "Lỗi WebRTC: {0}", "WebRTC 错误：{0}", "WebRTC エラー: {0}", "WebRTC 오류: {0}", "Error de WebRTC: {0}", "Erreur WebRTC : {0}", "WebRTC-Fehler: {0}", "Erro de WebRTC: {0}", "Ошибка WebRTC: {0}", "Kesalahan WebRTC: {0}"],
+        K::SetupError => ["Connection setup failed: {0}", "Lỗi thiết lập kết nối: {0}", "建立连接失败：{0}", "接続の確立に失敗しました: {0}", "연결 설정 실패: {0}", "Error al establecer la conexión: {0}", "Échec de l'établissement de la connexion : {0}", "Verbindungsaufbau fehlgeschlagen: {0}", "Falha ao estabelecer a conexão: {0}", "Не удалось установить соединение: {0}", "Gagal membuat koneksi: {0}"],
+        K::PeerLeft => ["The partner disconnected", "Đối tác đã ngắt kết nối", "对方已断开连接", "相手が切断しました", "상대방이 연결을 끊었습니다", "El otro equipo se desconectó", "Le partenaire s'est déconnecté", "Der Partner hat die Verbindung getrennt", "O parceiro se desconectou", "Партнёр отключился", "Mitra telah memutuskan koneksi"],
+        K::PeerBusy => ["The partner is in another session", "Máy đối tác đang trong một phiên khác", "对方正在另一个会话中", "相手は別のセッション中です", "상대방이 다른 세션 중입니다", "El otro equipo está en otra sesión", "Le partenaire est dans une autre session", "Der Partner ist in einer anderen Sitzung", "O parceiro está em outra sessão", "Партнёр в другом сеансе", "Mitra sedang dalam sesi lain"],
+        K::Locked => ["Too many wrong passwords, try again in 1 minute", "Sai mật khẩu quá nhiều lần, thử lại sau 1 phút", "密码错误次数过多，请 1 分钟后再试", "パスワードの誤りが多すぎます。1 分後に再試行してください", "비밀번호 오류가 너무 많습니다. 1분 후 다시 시도하세요", "Demasiadas contraseñas incorrectas, inténtalo de nuevo en 1 minuto", "Trop de mots de passe incorrects, réessayez dans 1 minute", "Zu viele falsche Passwörter, bitte in 1 Minute erneut versuchen", "Muitas senhas incorretas, tente novamente em 1 minuto", "Слишком много неверных паролей, повторите через 1 минуту", "Terlalu banyak kata sandi salah, coba lagi dalam 1 menit"],
+        K::BadPassword => ["Wrong password", "Sai mật khẩu", "密码错误", "パスワードが違います", "비밀번호가 틀렸습니다", "Contraseña incorrecta", "Mot de passe incorrect", "Falsches Passwort", "Senha incorreta", "Неверный пароль", "Kata sandi salah"],
+        K::Offline => ["ID not found or offline", "ID không tồn tại hoặc đang offline", "ID 不存在或不在线", "ID が存在しないかオフラインです", "ID가 없거나 오프라인입니다", "El ID no existe o está desconectado", "ID introuvable ou hors ligne", "ID existiert nicht oder ist offline", "O ID não existe ou está offline", "ID не найден или не в сети", "ID tidak ditemukan atau sedang offline"],
+        K::StConnecting => ["Establishing connection…", "Đang thiết lập kết nối…", "正在建立连接…", "接続を確立しています…", "연결 설정 중…", "Estableciendo conexión…", "Établissement de la connexion…", "Verbindung wird aufgebaut…", "Estabelecendo conexão…", "Установка соединения…", "Membuat koneksi…"],
+        K::StConnected => ["Connected", "Đã kết nối", "已连接", "接続済み", "연결됨", "Conectado", "Connecté", "Verbunden", "Conectado", "Подключено", "Terhubung"],
+        K::StUnstable => ["Connection unstable…", "Kết nối chập chờn…", "连接不稳定…", "接続が不安定です…", "연결이 불안정합니다…", "Conexión inestable…", "Connexion instable…", "Verbindung instabil…", "Conexão instável…", "Нестабильное соединение…", "Koneksi tidak stabil…"],
+        K::StFailed => ["Connection failed", "Kết nối thất bại", "连接失败", "接続に失敗しました", "연결 실패", "La conexión falló", "La connexion a échoué", "Verbindung fehlgeschlagen", "Falha na conexão", "Сбой подключения", "Koneksi gagal"],
+        K::NoDirect => ["Can't connect directly to the partner (a TURN server may be needed)", "Không thể kết nối trực tiếp tới đối tác (có thể cần TURN server)", "无法直接连接到对方（可能需要 TURN 服务器）", "相手に直接接続できません（TURN サーバーが必要な場合があります）", "상대방에 직접 연결할 수 없습니다 (TURN 서버가 필요할 수 있음)", "No se puede conectar directamente con el otro equipo (puede requerir un servidor TURN)", "Impossible de se connecter directement au partenaire (un serveur TURN peut être nécessaire)", "Keine direkte Verbindung zum Partner möglich (evtl. TURN-Server nötig)", "Não é possível conectar diretamente ao parceiro (pode ser necessário um servidor TURN)", "Не удаётся подключиться к партнёру напрямую (может потребоваться TURN-сервер)", "Tidak dapat terhubung langsung ke mitra (mungkin perlu server TURN)"],
+        K::InOtherSession => ["Already in another session", "Đang trong một phiên khác", "已在另一个会话中", "別のセッション中です", "이미 다른 세션 중입니다", "Ya estás en otra sesión", "Déjà dans une autre session", "Bereits in einer anderen Sitzung", "Já está em outra sessão", "Уже идёт другой сеанс", "Sedang dalam sesi lain"],
+        K::Timeout => ["No response (timed out)", "Hết thời gian chờ phản hồi", "等待响应超时", "応答がありません（タイムアウト）", "응답 시간 초과", "Sin respuesta (tiempo agotado)", "Pas de réponse (délai dépassé)", "Keine Antwort (Zeitüberschreitung)", "Sem resposta (tempo esgotado)", "Нет ответа (истекло время ожидания)", "Tidak ada respons (waktu habis)"],
+        K::FindingServer => ["Looking for server…", "Đang tìm máy chủ…", "正在查找服务器…", "サーバーを検索しています…", "서버를 찾는 중…", "Buscando servidor…", "Recherche du serveur…", "Server wird gesucht…", "Procurando servidor…", "Поиск сервера…", "Mencari server…"],
+        K::ConnectingTo => ["Connecting to {0}…", "Đang kết nối {0}…", "正在连接 {0}…", "{0} に接続しています…", "{0}에 연결 중…", "Conectando a {0}…", "Connexion à {0}…", "Verbinde mit {0}…", "Conectando a {0}…", "Подключение к {0}…", "Menghubungkan ke {0}…"],
+        K::ServerFail => ["Can't reach the server ({0}), retrying in {1}s", "Không kết nối được máy chủ ({0}), thử lại sau {1}s", "无法连接服务器（{0}），{1} 秒后重试", "サーバーに接続できません（{0}）。{1} 秒後に再試行します", "서버에 연결할 수 없습니다 ({0}). {1}초 후 다시 시도합니다", "No se puede conectar al servidor ({0}), reintentando en {1} s", "Impossible de joindre le serveur ({0}), nouvel essai dans {1} s", "Server nicht erreichbar ({0}), neuer Versuch in {1} s", "Não foi possível conectar ao servidor ({0}), tentando novamente em {1} s", "Не удаётся подключиться к серверу ({0}), повтор через {1} с", "Tidak dapat terhubung ke server ({0}), mencoba lagi dalam {1} dtk"],
+        K::ServerNoResp => ["Server not responding, retrying in {0}s", "Máy chủ không phản hồi, thử lại sau {0}s", "服务器无响应，{0} 秒后重试", "サーバーが応答しません。{0} 秒後に再試行します", "서버가 응답하지 않습니다. {0}초 후 다시 시도합니다", "El servidor no responde, reintentando en {0} s", "Le serveur ne répond pas, nouvel essai dans {0} s", "Server antwortet nicht, neuer Versuch in {0} s", "O servidor não responde, tentando novamente em {0} s", "Сервер не отвечает, повтор через {0} с", "Server tidak merespons, mencoba lagi dalam {0} dtk"],
+        K::ServerLost => ["Lost connection to server, retrying…", "Mất kết nối máy chủ, đang thử lại…", "与服务器的连接已断开，正在重试…", "サーバーとの接続が切れました。再試行しています…", "서버 연결이 끊어졌습니다. 다시 시도하는 중…", "Se perdió la conexión con el servidor, reintentando…", "Connexion au serveur perdue, nouvel essai…", "Verbindung zum Server verloren, neuer Versuch…", "Conexão com o servidor perdida, tentando novamente…", "Соединение с сервером потеряно, повтор…", "Koneksi ke server terputus, mencoba lagi…"],
+        K::Reconnecting => ["Reconnecting…", "Đang kết nối lại…", "正在重新连接…", "再接続しています…", "다시 연결하는 중…", "Reconectando…", "Reconnexion…", "Verbindung wird wiederhergestellt…", "Reconectando…", "Переподключение…", "Menghubungkan ulang…"],
+        K::Starting => ["Starting…", "Đang khởi động…", "正在启动…", "起動しています…", "시작하는 중…", "Iniciando…", "Démarrage…", "Wird gestartet…", "Iniciando…", "Запуск…", "Memulai…"],
+        K::IdMust9 => ["The ID must have 9 digits", "ID phải gồm 9 chữ số", "ID 必须是 9 位数字", "ID は 9 桁の数字です", "ID는 9자리 숫자여야 합니다", "El ID debe tener 9 dígitos", "L'ID doit comporter 9 chiffres", "Die ID muss 9 Ziffern haben", "O ID deve ter 9 dígitos", "ID должен состоять из 9 цифр", "ID harus 9 digit"],
+        K::NotSelf => ["You can't connect to yourself", "Không thể tự kết nối vào chính mình", "不能连接到自己", "自分自身には接続できません", "자기 자신에게는 연결할 수 없습니다", "No puedes conectarte a ti mismo", "Vous ne pouvez pas vous connecter à vous-même", "Sie können sich nicht mit sich selbst verbinden", "Você não pode se conectar a si mesmo", "Нельзя подключиться к самому себе", "Tidak dapat terhubung ke diri sendiri"],
+        K::NoServer => ["Not connected to the server yet", "Chưa kết nối được máy chủ", "尚未连接到服务器", "まだサーバーに接続されていません", "아직 서버에 연결되지 않았습니다", "Aún no hay conexión con el servidor", "Pas encore connecté au serveur", "Noch nicht mit dem Server verbunden", "Ainda não conectado ao servidor", "Нет подключения к серверу", "Belum terhubung ke server"],
+        K::Tagline => ["Remote desktop · free · open source", "Điều khiển máy tính từ xa · miễn phí · mã nguồn mở", "远程桌面 · 免费 · 开源", "リモートデスクトップ · 無料 · オープンソース", "원격 데스크톱 · 무료 · 오픈 소스", "Escritorio remoto · gratis · código abierto", "Bureau à distance · gratuit · open source", "Fernsteuerung · kostenlos · Open Source", "Área de trabalho remota · grátis · código aberto", "Удалённый рабочий стол · бесплатно · открытый код", "Desktop jarak jauh · gratis · sumber terbuka"],
+        K::AllowTitle => ["Allow remote control", "Cho phép điều khiển", "允许远程控制", "リモート操作を許可", "원격 제어 허용", "Permitir control remoto", "Autoriser le contrôle à distance", "Fernsteuerung erlauben", "Permitir controle remoto", "Разрешить управление", "Izinkan kendali jarak jauh"],
+        K::AllowDesc => ["Give this ID and password to the person helping you.", "Gửi ID và mật khẩu này cho người hỗ trợ bạn.", "将此 ID 和密码发给协助你的人。", "この ID とパスワードをサポートする人に伝えてください。", "이 ID와 비밀번호를 도와줄 사람에게 알려 주세요.", "Comparte este ID y contraseña con quien te ayuda.", "Communiquez cet ID et ce mot de passe à la personne qui vous aide.", "Geben Sie diese ID und dieses Passwort an Ihren Helfer weiter.", "Envie este ID e senha para quem vai ajudar você.", "Сообщите этот ID и пароль тому, кто вам помогает.", "Berikan ID dan kata sandi ini kepada orang yang membantu Anda."],
+        K::YourId => ["YOUR ID", "ID CỦA BẠN", "你的 ID", "あなたの ID", "내 ID", "TU ID", "VOTRE ID", "IHRE ID", "SEU ID", "ВАШ ID", "ID ANDA"],
+        K::PasswordLabel => ["PASSWORD", "MẬT KHẨU", "密码", "パスワード", "비밀번호", "CONTRASEÑA", "MOT DE PASSE", "PASSWORT", "SENHA", "ПАРОЛЬ", "KATA SANDI"],
+        K::NewPw => ["New", "Đổi", "更换", "変更", "변경", "Cambiar", "Changer", "Neu", "Trocar", "Сменить", "Ganti"],
+        K::NewPwHint => ["Generate a new password", "Tạo mật khẩu mới", "生成新密码", "新しいパスワードを生成", "새 비밀번호 생성", "Generar una nueva contraseña", "Générer un nouveau mot de passe", "Neues Passwort erzeugen", "Gerar nova senha", "Создать новый пароль", "Buat kata sandi baru"],
+        K::AllowControl => ["Allow mouse and keyboard control (unchecked = view only)", "Cho phép điều khiển chuột và bàn phím (bỏ chọn = chỉ xem)", "允许控制鼠标和键盘（不勾选 = 仅查看）", "マウスとキーボードの操作を許可（オフ = 表示のみ）", "마우스와 키보드 제어 허용 (해제 = 보기 전용)", "Permitir control del ratón y teclado (desmarcado = solo ver)", "Autoriser le contrôle souris et clavier (décoché = affichage seul)", "Maus- und Tastatursteuerung erlauben (aus = nur ansehen)", "Permitir controle do mouse e teclado (desmarcado = só visualizar)", "Разрешить управление мышью и клавиатурой (выкл. = только просмотр)", "Izinkan kendali mouse dan keyboard (tidak dicentang = hanya melihat)"],
+        K::MacPerm => ["macOS: grant Screen Recording and Accessibility permissions to Uniview.", "macOS: cần cấp quyền Screen Recording và Accessibility cho Uniview.", "macOS：请为 Uniview 授予“屏幕录制”和“辅助功能”权限。", "macOS: Uniview に「画面収録」と「アクセシビリティ」の権限を与えてください。", "macOS: Uniview에 화면 기록 및 손쉬운 사용 권한을 허용하세요.", "macOS: concede a Uniview los permisos de Grabación de pantalla y Accesibilidad.", "macOS : accordez à Uniview les autorisations Enregistrement de l'écran et Accessibilité.", "macOS: Erteilen Sie Uniview die Berechtigungen Bildschirmaufnahme und Bedienungshilfen.", "macOS: conceda ao Uniview as permissões de Gravação de Tela e Acessibilidade.", "macOS: разрешите Uniview «Запись экрана» и «Универсальный доступ».", "macOS: berikan izin Perekaman Layar dan Aksesibilitas untuk Uniview."],
+        K::Wayland => ["You are on Wayland: log in with \"Ubuntu on Xorg\" to allow remote control.", "Đang dùng Wayland: hãy đăng nhập bằng \"Ubuntu on Xorg\" để được điều khiển.", "当前为 Wayland：请使用“Ubuntu on Xorg”登录以允许远程控制。", "Wayland を使用中です。リモート操作には「Ubuntu on Xorg」でログインしてください。", "Wayland 사용 중: 원격 제어를 허용하려면 \"Ubuntu on Xorg\"로 로그인하세요.", "Estás en Wayland: inicia sesión con \"Ubuntu on Xorg\" para permitir el control remoto.", "Vous êtes sous Wayland : connectez-vous avec « Ubuntu on Xorg » pour autoriser le contrôle.", "Sie nutzen Wayland: Melden Sie sich mit \"Ubuntu on Xorg\" an, um Fernsteuerung zu erlauben.", "Você está no Wayland: entre com \"Ubuntu on Xorg\" para permitir o controle remoto.", "Используется Wayland: войдите в сеанс «Ubuntu on Xorg», чтобы разрешить управление.", "Anda memakai Wayland: masuk dengan \"Ubuntu on Xorg\" agar dapat dikendalikan."],
+        K::ControlTitle => ["Control another computer", "Điều khiển máy khác", "控制其他电脑", "他のコンピューターを操作", "다른 컴퓨터 제어", "Controlar otro equipo", "Contrôler un autre ordinateur", "Anderen Computer steuern", "Controlar outro computador", "Управлять другим компьютером", "Kendalikan komputer lain"],
+        K::ControlDesc => ["Enter the partner's ID and password.", "Nhập ID và mật khẩu của máy đối tác.", "输入对方的 ID 和密码。", "相手の ID とパスワードを入力してください。", "상대방의 ID와 비밀번호를 입력하세요.", "Introduce el ID y la contraseña del otro equipo.", "Saisissez l'ID et le mot de passe du partenaire.", "Geben Sie ID und Passwort des Partners ein.", "Digite o ID e a senha do parceiro.", "Введите ID и пароль партнёра.", "Masukkan ID dan kata sandi mitra."],
+        K::PartnerId => ["PARTNER ID", "ID ĐỐI TÁC", "对方 ID", "相手の ID", "상대방 ID", "ID DEL OTRO EQUIPO", "ID DU PARTENAIRE", "PARTNER-ID", "ID DO PARCEIRO", "ID ПАРТНЁРА", "ID MITRA"],
+        K::PasswordHint => ["Password", "Mật khẩu", "密码", "パスワード", "비밀번호", "Contraseña", "Mot de passe", "Passwort", "Senha", "Пароль", "Kata sandi"],
+        K::Connecting => ["Connecting…", "Đang kết nối…", "正在连接…", "接続しています…", "연결 중…", "Conectando…", "Connexion…", "Verbinde…", "Conectando…", "Подключение…", "Menghubungkan…"],
+        K::Connect => ["Connect", "Kết nối", "连接", "接続", "연결", "Conectar", "Connecter", "Verbinden", "Conectar", "Подключиться", "Hubungkan"],
+        K::ServerSettings => ["Server settings", "Cài đặt máy chủ", "服务器设置", "サーバー設定", "서버 설정", "Configuración del servidor", "Paramètres du serveur", "Servereinstellungen", "Configurações do servidor", "Настройки сервера", "Pengaturan server"],
+        K::ServerHint => ["Leave empty = get the latest server address from GitHub automatically.", "Để trống = tự động lấy địa chỉ máy chủ mới nhất từ GitHub.", "留空 = 自动从 GitHub 获取最新服务器地址。", "空欄 = GitHub から最新のサーバーアドレスを自動取得します。", "비워 두면 GitHub에서 최신 서버 주소를 자동으로 가져옵니다.", "Vacío = obtener automáticamente la dirección más reciente del servidor desde GitHub.", "Vide = récupérer automatiquement la dernière adresse du serveur depuis GitHub.", "Leer = neueste Serveradresse automatisch von GitHub laden.", "Vazio = obter automaticamente o endereço mais recente do servidor no GitHub.", "Пусто = автоматически получать актуальный адрес сервера с GitHub.", "Kosongkan = ambil alamat server terbaru dari GitHub secara otomatis."],
+        K::Optional => ["wss://… (optional)", "wss://… (tuỳ chọn)", "wss://…（可选）", "wss://…（任意）", "wss://… (선택 사항)", "wss://… (opcional)", "wss://… (facultatif)", "wss://… (optional)", "wss://… (opcional)", "wss://… (необязательно)", "wss://… (opsional)"],
+        K::SaveReconnect => ["Save and reconnect", "Lưu và kết nối lại", "保存并重新连接", "保存して再接続", "저장 후 다시 연결", "Guardar y reconectar", "Enregistrer et reconnecter", "Speichern und neu verbinden", "Salvar e reconectar", "Сохранить и переподключиться", "Simpan dan hubungkan ulang"],
+        K::Controlling => ["Controlling {0}", "Đang điều khiển {0}", "正在控制 {0}", "{0} を操作中", "{0} 제어 중", "Controlando {0}", "Contrôle de {0}", "Steuere {0}", "Controlando {0}", "Управление {0}", "Mengendalikan {0}"],
+        K::Disconnect => ["Disconnect", "Ngắt kết nối", "断开连接", "切断", "연결 끊기", "Desconectar", "Déconnecter", "Trennen", "Desconectar", "Отключиться", "Putuskan"],
+        K::ExitFullscreen => ["Exit full screen", "Thoát toàn màn hình", "退出全屏", "全画面を終了", "전체 화면 종료", "Salir de pantalla completa", "Quitter le plein écran", "Vollbild beenden", "Sair da tela cheia", "Выйти из полноэкранного режима", "Keluar layar penuh"],
+        K::Fullscreen => ["Full screen", "Toàn màn hình", "全屏", "全画面", "전체 화면", "Pantalla completa", "Plein écran", "Vollbild", "Tela cheia", "Полный экран", "Layar penuh"],
+        K::BeingControlled => ["● Your computer is being controlled by {0}", "● Máy của bạn đang được điều khiển bởi {0}", "● 你的电脑正在被 {0} 控制", "● このコンピューターは {0} に操作されています", "● 내 컴퓨터를 {0}이(가) 제어하고 있습니다", "● Tu equipo está siendo controlado por {0}", "● Votre ordinateur est contrôlé par {0}", "● Ihr Computer wird von {0} gesteuert", "● Seu computador está sendo controlado por {0}", "● Вашим компьютером управляет {0}", "● Komputer Anda sedang dikendalikan oleh {0}"],
+        K::Language => ["Language", "Ngôn ngữ", "语言", "言語", "언어", "Idioma", "Langue", "Sprache", "Idioma", "Язык", "Bahasa"],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn codes_and_format() {
+        assert_eq!(Lang::from_code("vi-VN"), Some(Lang::Vi));
+        assert_eq!(Lang::from_code("zh_CN.UTF-8"), Some(Lang::Zh));
+        assert_eq!(Lang::from_code("pt-BR"), Some(Lang::Pt));
+        assert_eq!(Lang::from_code("xx"), None);
+        set(Lang::En);
+        assert_eq!(tf(K::ServerFail, &[&"x", &5]), "Can't reach the server (x), retrying in 5s");
+        set(Lang::Ja);
+        assert_eq!(tf(K::Controlling, &[&"123"]), "123 を操作中");
+        // Every row has a placeholder count consistent with English
+        for l in ALL {
+            set(l);
+            for k in [K::WebrtcError, K::SetupError, K::ConnectingTo, K::ServerNoResp, K::Controlling, K::BeingControlled] {
+                assert!(t(k).contains("{0}"), "{l:?} {k:?}");
+            }
+            assert!(t(K::ServerFail).contains("{0}") && t(K::ServerFail).contains("{1}"), "{l:?}");
+        }
+        set(Lang::En);
+    }
+}

@@ -21,7 +21,7 @@ From the [Releases](https://github.com/nghiand1010/uniview/releases/latest) page
 The app finds its server by reading [server.json](server.json) from GitHub; if that fails it falls back to
 `wss://uniview.uniview-worker.workers.dev`.
 
-The app's user interface is currently in Vietnamese.
+The interface is available in English, Vietnamese, Chinese (Simplified), Japanese, Korean, Spanish, French, German, Portuguese (Brazil), Russian and Indonesian. It follows the OS language and can be changed from the language menu.
 
 ## Features
 
@@ -43,6 +43,7 @@ Uniview/
 │       ├── video.rs     Screen capture (xcap) + H.264 encode/decode (openh264)
 │       ├── inject.rs    Mouse/keyboard injection (enigo)
 │       ├── clipboard.rs Clipboard sync (arboard)
+│       ├── i18n.rs      UI translations (11 languages)
 │       ├── proto.rs     Input protocol, frame chunking
 │       └── config.rs    ID storage, server discovery
 ├── server-worker/     Main signaling server: Cloudflare Workers (free, fixed address)
@@ -99,7 +100,6 @@ The protocol (WebSocket, JSON): `register` → `registered {id}`; `connect {to, 
 - File transfer, chat, audio
 - Multi-monitor selection
 - Unattended access (fixed password, start on boot)
-- English UI
 
 ## License
 
