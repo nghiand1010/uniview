@@ -1,84 +1,85 @@
 # Uniview – điều khiển máy tính từ xa miễn phí
 
-Ứng dụng kiểu TeamViewer/AnyDesk, mã nguồn mở, chạy trên **Windows, macOS, Linux**.
+Ứng dụng kiểu TeamViewer/AnyDesk, mã nguồn mở, viết bằng **Rust**, chạy trên **Windows, macOS, Linux**.
 
 - Mỗi máy có **ID 9 số** và **mật khẩu ngẫu nhiên**.
 - Người hỗ trợ nhập ID + mật khẩu → xem màn hình và điều khiển chuột/bàn phím.
-- Hình ảnh và thao tác đi **trực tiếp giữa 2 máy (P2P)** qua WebRTC, được mã hoá (DTLS/SRTP). Máy chủ chỉ làm "tổng đài" ghép nối, không nhìn thấy màn hình.
+- Hình ảnh (H.264) và thao tác đi **trực tiếp giữa 2 máy (P2P)** qua WebRTC, được mã hoá (DTLS). Máy chủ chỉ làm "tổng đài" ghép nối, không nhìn thấy màn hình.
+
+## Tải về
+
+Trang [Releases](https://github.com/nghiand1010/uniview/releases/latest):
+
+| Hệ điều hành | File |
+|---|---|
+| Windows 10/11 | `Uniview-windows-x64.exe` (chạy luôn, không cần cài) |
+| macOS chip M | `Uniview-macos-arm64.dmg` |
+| macOS Intel | `Uniview-macos-x64.dmg` |
+| Ubuntu 24.04+ | `uniview_<phiên bản>_amd64.deb` (`sudo apt install ./uniview_*.deb`) hoặc `uniview-linux-x64` |
+
+App tự tìm máy chủ: đọc [server.json](server.json) trên GitHub; nếu không đọc được thì dùng
+`wss://uniview.uniview-worker.workers.dev`.
 
 ## Cấu trúc
 
 ```
 Uniview/
-├── server/          Signaling server (Node.js + WebSocket)
-│   ├── server.js
-│   └── Dockerfile
-└── app/             Ứng dụng desktop (Electron)
-    ├── main.js      Tiến trình chính: chụp màn hình, nhận lệnh điều khiển
-    ├── input.js     Giả lập chuột/bàn phím (nut-js)
-    ├── preload.js
-    └── renderer/    Giao diện + WebRTC
+├── native/          Ứng dụng desktop (Rust)
+│   └── src/
+│       ├── main.rs    Giao diện (egui)
+│       ├── core.rs    Kết nối máy chủ + WebRTC
+│       ├── video.rs   Chụp màn hình (xcap) + nén/giải nén H.264 (openh264)
+│       ├── inject.rs  Giả lập chuột/bàn phím (enigo)
+│       ├── proto.rs   Giao thức điều khiển, chia gói hình
+│       └── config.rs  ID, địa chỉ máy chủ
+├── server-worker/   Máy chủ chính: Cloudflare Workers (miễn phí, địa chỉ cố định)
+├── server-rs/       Máy chủ Rust để tự host (1 file chạy, có Dockerfile)
+├── server.json      Địa chỉ máy chủ hiện tại (app đọc file này)
+└── start-server.ps1 Chạy máy chủ trên máy Windows + Cloudflare Quick Tunnel (dự phòng)
 ```
 
-## Chạy thử trên máy của bạn
+## Build từ mã nguồn
 
-Cần Node.js 20 trở lên.
+Cần Rust (rustup) và **NASM** (để bộ nén H.264 dùng SIMD, nhanh hơn ~4 lần).
+Windows cần thêm Visual Studio Build Tools (C++).
 
 ```powershell
-cd server; npm install; npm start
+cd native; cargo build --release     # -> target/release/uniview(.exe)
 ```
 
-Mở cửa sổ terminal khác:
+Linux cần thêm: `sudo apt install nasm clang libclang-dev pkg-config libxcb1-dev libxrandr-dev libxdo-dev libxtst-dev libxkbcommon-dev libwayland-dev libgl1-mesa-dev libegl1-mesa-dev libgbm-dev libdbus-1-dev libpipewire-0.3-dev libspa-0.2-dev`
 
+GitHub Actions ([native.yml](.github/workflows/native.yml)) build cả 3 hệ điều hành; đẩy tag `v*` để phát hành.
+
+Biến môi trường hữu ích khi thử:
+- `UNIVIEW_SERVER=ws://localhost:8080` – dùng máy chủ khác
+- `UNIVIEW_PASSWORD=...` – mật khẩu cố định
+- `RUST_LOG=info` – in log
+
+## Máy chủ
+
+**Cloudflare Workers** (đang dùng):
 ```powershell
-cd app; npm install; npm start
+cd server-worker; npm install; npx wrangler login; npx wrangler deploy
 ```
 
-Để thử điều khiển, chạy app trên **2 máy** (hoặc 2 lần trên cùng máy), trên máy A nhập ID + mật khẩu của máy B rồi bấm **Kết nối**.
-Nếu 2 máy khác nhau, ở mục **Cài đặt máy chủ** của mỗi app hãy điền địa chỉ server, ví dụ `ws://192.168.1.10:8080`.
-
-## Đưa lên Internet cho mọi người dùng
-
-1. **Thuê 1 VPS** (khoảng 100–150k/tháng là đủ) và chạy signaling server:
-   ```bash
-   docker build -t uniview-server ./server
-   docker run -d --restart=always -p 8080:8080 uniview-server
-   ```
-   Đặt sau Nginx/Caddy có HTTPS để dùng `wss://ten-mien-cua-ban` (bắt buộc nên làm khi dùng thật).
-2. **Cài TURN server (coturn)** trên cùng VPS. Khoảng 10–20% trường hợp 2 máy nằm sau NAT/tường lửa khó, không kết nối trực tiếp được; khi đó dữ liệu đi vòng qua TURN.
-3. Sửa giá trị mặc định `ws://localhost:8080` trong `app/renderer/renderer.js` thành địa chỉ server của bạn, rồi đóng gói.
-
-## Đóng gói file cài đặt
-
-```powershell
-cd app; npm run dist:win     # .exe (cài đặt + portable)
-```
+**Tự host** (VPS, máy trong LAN):
 ```bash
-npm run dist:mac     # .dmg   – phải build trên máy Mac
-npm run dist:linux   # .AppImage, .deb
+uniview-server 8080                      # file tải ở trang Releases
+docker build -t uniview-server ./server-rs && docker run -d --restart=always -p 8080:8080 uniview-server
 ```
-
-Gợi ý: dùng GitHub Actions để build cả 3 hệ điều hành tự động.
+Rồi sửa `server.json` thành địa chỉ máy chủ mới (`wss://...`) để mọi app tự chuyển sang.
 
 ## Lưu ý theo hệ điều hành
 
-- **macOS**: cấp quyền *Screen Recording* và *Accessibility* cho Uniview trong System Settings › Privacy & Security. Muốn phát hành rộng cần ký số + notarize (tài khoản Apple Developer 99 USD/năm).
-- **Windows**: không điều khiển được cửa sổ chạy quyền Admin (UAC) nếu Uniview không chạy bằng quyền Admin. Nên ký số file .exe để tránh cảnh báo SmartScreen.
-- **Linux**: điều khiển chạy trên X11; Wayland hiện chỉ hỗ trợ xem màn hình.
+- **macOS**: cấp quyền *Screen Recording* và *Accessibility* cho Uniview trong System Settings › Privacy & Security. App chưa ký số: lần đầu mở bằng chuột phải › Open.
+- **Windows**: không điều khiển được cửa sổ chạy quyền Admin nếu Uniview không chạy bằng quyền Admin. SmartScreen có thể cảnh báo vì file chưa ký số.
+- **Linux**: để bị điều khiển, dùng phiên **"Ubuntu on Xorg"** (Wayland chặn giả lập chuột/phím).
 
-## Đã có / chưa có
+## Nên làm tiếp
 
-Đã có (bản 0.1):
-- ID + mật khẩu, khoá 1 phút sau 5 lần sai mật khẩu
-- Xem màn hình 30 fps, điều khiển chuột (trái/phải/giữa, cuộn), bàn phím, toàn màn hình
-- Chế độ "chỉ xem", nút ngắt kết nối luôn hiện trên máy bị điều khiển
-- Tự kết nối lại server, giữ nguyên ID giữa các lần mở
-
-Nên làm tiếp:
+- TURN server cho mạng chặn chặt (hiện chỉ dùng STUN)
 - Hộp thoại "Cho phép / Từ chối" khi có người kết nối
-- Đồng bộ clipboard, truyền file, chat
-- Chọn màn hình khi có nhiều màn hình, gửi âm thanh
+- Đồng bộ clipboard, truyền file, chat, âm thanh
+- Chọn màn hình khi có nhiều màn hình
 - Truy cập không cần người ngồi máy (mật khẩu cố định, chạy nền khi khởi động)
-- Gửi Ctrl+Alt+Del, chạy dưới dạng Windows Service
-
-> Nếu bạn cần một sản phẩm hoàn chỉnh ngay, tham khảo **RustDesk** (mã nguồn mở, miễn phí, tự host được server) – có thể fork và đổi thương hiệu thay vì tự viết lại từ đầu.

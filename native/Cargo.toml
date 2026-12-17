@@ -1,6 +1,6 @@
 [package]
 name = "uniview"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 description = "Điều khiển máy tính từ xa miễn phí, đa nền tảng"
 license = "MIT"

@@ -1,7 +1,0 @@
-{
-    "server":  "wss://uniview.uniview-worker.workers.dev",
-    "serverListUrl":  "https://raw.githubusercontent.com/nghiand1010/uniview/main/server.json",
-    "turnUrl":  "",
-    "turnUser":  "",
-    "turnPass":  ""
-}

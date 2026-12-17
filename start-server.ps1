@@ -1,7 +1,6 @@
 ﻿# Bật máy chủ Uniview trên máy này và đưa ra Internet bằng Cloudflare Quick Tunnel.
 # Chạy:  powershell -ExecutionPolicy Bypass -File .\start-server.ps1
 # Mỗi lần chạy, Quick Tunnel sinh địa chỉ MỚI. Script sẽ:
-#   - ghi địa chỉ vào app\config.json (cho bản chạy từ mã nguồn)
 #   - ghi vào server.json và đẩy lên GitHub (nếu đã có repo) để các bản app đã cài tự cập nhật.
 #
 # LƯU Ý: máy chủ chính hiện chạy trên Cloudflare Workers (thư mục server-worker, deploy bằng
@@ -23,16 +22,15 @@ if (Test-PortBusy $port) {
 }
 
 $env:PORT = "$port"
-# Ưu tiên server Rust (1 file .exe, không cần Node.js); nếu chưa build thì dùng bản Node.js
+# Server Rust: tools\uniview-server.exe (tải từ trang Releases) hoặc tự build trong server-rs
 $rustServer = @("$root\tools\uniview-server.exe", "$root\server-rs\target\release\uniview-server.exe") |
   Where-Object { Test-Path $_ } | Select-Object -First 1
-if ($rustServer) {
-  Write-Host "Khởi động signaling server (Rust) ở cổng $port..."
-  $server = Start-Process $rustServer -ArgumentList "$port" -PassThru -WindowStyle Minimized
-} else {
-  Write-Host "Khởi động signaling server (Node.js) ở cổng $port..."
-  $server = Start-Process node -ArgumentList "server.js" -WorkingDirectory "$root\server" -PassThru -WindowStyle Minimized
+if (-not $rustServer) {
+  Write-Host "Chưa có uniview-server.exe. Tải từ trang Releases về thư mục tools, hoặc chạy: cd server-rs; cargo build --release" -ForegroundColor Red
+  exit 1
 }
+Write-Host "Khởi động signaling server (Rust) ở cổng $port..."
+$server = Start-Process $rustServer -ArgumentList "$port" -PassThru -WindowStyle Minimized
 for ($i = 0; $i -lt 20 -and -not (Test-PortBusy $port); $i++) { Start-Sleep -Milliseconds 300 }
 if (-not (Test-PortBusy $port) -or $server.HasExited) {
   Write-Host "Signaling server không khởi động được." -ForegroundColor Red
@@ -60,13 +58,7 @@ if (-not $url) {
 }
 $wss = $url -replace '^https://', 'wss://'
 
-# 1) app\config.json
-$cfgPath = "$root\app\config.json"
-$cfg = [IO.File]::ReadAllText($cfgPath).TrimStart([char]0xFEFF) | ConvertFrom-Json
-$cfg.server = $wss
-[IO.File]::WriteAllText($cfgPath, ($cfg | ConvertTo-Json), $utf8)
-
-# 2) server.json (các bản app đã cài đọc file này trên GitHub)
+# server.json (các bản app đã cài đọc file này trên GitHub)
 $updated = (Get-Date).ToString('s')
 [IO.File]::WriteAllText("$root\server.json", "{`n  `"server`": `"$wss`",`n  `"updated`": `"$updated`"`n}`n", $utf8)
 
