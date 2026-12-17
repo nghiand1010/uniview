@@ -71,7 +71,9 @@ enum Source {
 impl Source {
     fn open() -> anyhow::Result<Self> {
         let monitor = primary_monitor()?;
-        if cfg!(any(target_os = "windows", target_os = "macos")) {
+        // Linux: xcap chưa có quay liên tục -> chụp từng ảnh
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
+        {
             let opts = xcap::VideoRecorderOptions::default().fps(FPS);
             match monitor.video_recorder_with_options(opts) {
                 Ok((rec, rx)) => match rec.start() {
