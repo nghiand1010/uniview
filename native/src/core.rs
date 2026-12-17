@@ -1,0 +1,510 @@
+//! Lõi mạng: kết nối signaling server, xử lý yêu cầu kết nối, dựng phiên WebRTC.
+
+use crate::proto::{Input, Reassembler};
+use crate::{config, inject, video};
+use bytes::Bytes;
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{json, Value};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
+use tokio_tungstenite::tungstenite::Message;
+use webrtc::api::interceptor_registry::register_default_interceptors;
+use webrtc::api::media_engine::MediaEngine;
+use webrtc::api::APIBuilder;
+use webrtc::data_channel::data_channel_init::RTCDataChannelInit;
+use webrtc::data_channel::data_channel_message::DataChannelMessage;
+use webrtc::data_channel::RTCDataChannel;
+use webrtc::ice_transport::ice_server::RTCIceServer;
+use webrtc::interceptor::registry::Registry;
+use webrtc::peer_connection::configuration::RTCConfiguration;
+use webrtc::peer_connection::peer_connection_state::RTCPeerConnectionState;
+use webrtc::peer_connection::sdp::session_description::RTCSessionDescription;
+use webrtc::peer_connection::RTCPeerConnection;
+
+/// Lệnh từ giao diện xuống lõi
+pub enum UiCmd {
+    Connect { id: String, password: String },
+    Disconnect,
+    Input(Input),
+    Reconnect,
+}
+
+/// Sự kiện từ lõi lên giao diện
+pub enum CoreEvent {
+    Server { text: String, ok: bool },
+    Registered(String),
+    ConnectError(String),
+    ViewerStarted(String),
+    ViewerState(String),
+    HostStarted(String),
+    SessionEnded(Option<String>),
+}
+
+/// Dữ liệu dùng chung giữa giao diện và lõi
+pub struct Shared {
+    pub password: Mutex<String>,
+    pub allow_control: AtomicBool,
+    pub frame: Mutex<Option<video::Frame>>,
+    pub ctx: egui::Context,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Role {
+    Host,
+    Viewer,
+}
+
+struct Session {
+    role: Role,
+    peer: String,
+    pc: Arc<RTCPeerConnection>,
+    stop: Arc<AtomicBool>,
+    input_dc: Arc<Mutex<Option<Arc<RTCDataChannel>>>>,
+}
+
+enum Internal {
+    PeerGone(String, String),
+}
+
+struct Core {
+    shared: Arc<Shared>,
+    ui: std::sync::mpsc::Sender<CoreEvent>,
+    cmd_tx: UnboundedSender<UiCmd>,
+    out: UnboundedSender<Value>,
+    internal: UnboundedSender<Internal>,
+    my_id: Option<String>,
+    session: Option<Session>,
+    pending_connect: Option<String>,
+    failed_attempts: u32,
+    locked_until: Option<std::time::Instant>,
+}
+
+impl Core {
+    fn emit(&self, ev: CoreEvent) {
+        let _ = self.ui.send(ev);
+        self.shared.ctx.request_repaint();
+    }
+
+    fn send(&self, v: Value) {
+        let _ = self.out.send(v);
+    }
+
+    async fn end_session(&mut self, reason: Option<String>, notify: bool) {
+        if let Some(s) = self.session.take() {
+            s.stop.store(true, Ordering::Relaxed);
+            if notify {
+                self.send(json!({"type": "bye", "to": s.peer}));
+            }
+            let pc = s.pc.clone();
+            tokio::spawn(async move {
+                let _ = pc.close().await;
+            });
+            *self.shared.frame.lock().unwrap() = None;
+            self.emit(CoreEvent::SessionEnded(reason));
+        }
+        self.pending_connect = None;
+    }
+
+    async fn on_server_message(&mut self, msg: Value) {
+        let t = msg["type"].as_str().unwrap_or("");
+        let from = msg["from"].as_str().unwrap_or("").to_string();
+        match t {
+            "registered" => {
+                if let Some(id) = msg["id"].as_str() {
+                    config::save_id(id);
+                    self.my_id = Some(id.to_string());
+                    self.emit(CoreEvent::Registered(id.to_string()));
+                    self.emit(CoreEvent::Server { text: "Sẵn sàng kết nối (đã kết nối máy chủ)".into(), ok: true });
+                }
+            }
+            "connect-request" => self.on_connect_request(from, msg["password"].as_str().unwrap_or("")).await,
+            "connect-response" => {
+                if self.pending_connect.as_deref() != Some(&from) || self.session.is_some() {
+                    return;
+                }
+                self.pending_connect = None;
+                if msg["ok"].as_bool() != Some(true) {
+                    let r = msg["reason"].as_str().unwrap_or("Bị từ chối").to_string();
+                    self.emit(CoreEvent::ConnectError(r));
+                    return;
+                }
+                match self.start_viewer(from.clone()).await {
+                    Ok(s) => {
+                        self.session = Some(s);
+                        self.emit(CoreEvent::ViewerStarted(from));
+                    }
+                    Err(e) => self.emit(CoreEvent::ConnectError(format!("Lỗi WebRTC: {e}"))),
+                }
+            }
+            "signal" => {
+                let Some(s) = &self.session else { return };
+                if s.peer != from {
+                    return;
+                }
+                let Some(sdp) = msg["data"].get("sdp") else { return };
+                let Ok(desc) = serde_json::from_value::<RTCSessionDescription>(sdp.clone()) else { return };
+                let pc = s.pc.clone();
+                let role = s.role;
+                let peer = s.peer.clone();
+                let res: anyhow::Result<()> = async {
+                    pc.set_remote_description(desc).await?;
+                    if role == Role::Viewer {
+                        let answer = pc.create_answer(None).await?;
+                        let local = gather(&pc, answer).await?;
+                        self.send(json!({"type": "signal", "to": peer, "data": {"sdp": local}}));
+                    }
+                    Ok(())
+                }
+                .await;
+                if let Err(e) = res {
+                    self.end_session(Some(format!("Lỗi thiết lập kết nối: {e}")), true).await;
+                }
+            }
+            "bye" => {
+                if self.session.as_ref().map(|s| s.peer == from).unwrap_or(false) {
+                    self.end_session(Some("Đối tác đã ngắt kết nối".into()), false).await;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    async fn on_connect_request(&mut self, from: String, password: &str) {
+        let reject = |me: &Self, reason: &str| {
+            me.send(json!({"type": "connect-response", "to": from, "ok": false, "reason": reason}));
+        };
+        if self.session.is_some() {
+            return reject(self, "Máy đối tác đang trong một phiên khác");
+        }
+        if let Some(t) = self.locked_until {
+            if std::time::Instant::now() < t {
+                return reject(self, "Sai mật khẩu quá nhiều lần, thử lại sau 1 phút");
+            }
+        }
+        let ok = *self.shared.password.lock().unwrap() == password;
+        if !ok {
+            self.failed_attempts += 1;
+            if self.failed_attempts >= 5 {
+                self.failed_attempts = 0;
+                self.locked_until = Some(std::time::Instant::now() + Duration::from_secs(60));
+            }
+            return reject(self, "Sai mật khẩu");
+        }
+        self.failed_attempts = 0;
+        self.send(json!({"type": "connect-response", "to": from, "ok": true}));
+        match self.start_host(from.clone()).await {
+            Ok(s) => {
+                self.session = Some(s);
+                self.emit(CoreEvent::HostStarted(from));
+            }
+            Err(e) => {
+                log::error!("start_host: {e}");
+                self.send(json!({"type": "bye", "to": from}));
+            }
+        }
+    }
+
+    fn watch_state(&self, pc: &Arc<RTCPeerConnection>, peer: String, role: Role) {
+        let internal = self.internal.clone();
+        let ui = self.ui.clone();
+        let ctx = self.shared.ctx.clone();
+        pc.on_peer_connection_state_change(Box::new(move |st: RTCPeerConnectionState| {
+            let internal = internal.clone();
+            let peer = peer.clone();
+            if role == Role::Viewer {
+                let text = match st {
+                    RTCPeerConnectionState::Connecting => "Đang thiết lập kết nối…",
+                    RTCPeerConnectionState::Connected => "Đã kết nối",
+                    RTCPeerConnectionState::Disconnected => "Kết nối chập chờn…",
+                    RTCPeerConnectionState::Failed => "Kết nối thất bại",
+                    _ => "",
+                };
+                if !text.is_empty() {
+                    let _ = ui.send(CoreEvent::ViewerState(text.into()));
+                    ctx.request_repaint();
+                }
+            }
+            if st == RTCPeerConnectionState::Failed {
+                let _ = internal.send(Internal::PeerGone(
+                    peer,
+                    "Không thể kết nối trực tiếp tới đối tác (có thể cần TURN server)".into(),
+                ));
+            }
+            Box::pin(async {})
+        }));
+    }
+
+    async fn start_host(&mut self, peer: String) -> anyhow::Result<Session> {
+        let pc = new_peer().await?;
+        let stop = Arc::new(AtomicBool::new(false));
+        let keyframe = Arc::new(AtomicBool::new(true));
+        self.watch_state(&pc, peer.clone(), Role::Host);
+
+        // Kênh nhận thao tác từ viewer
+        let input_dc = pc.create_data_channel("input", Some(ordered())).await?;
+        let injector = Arc::new(Mutex::new(inject::spawn()));
+        {
+            let shared = self.shared.clone();
+            let keyframe = keyframe.clone();
+            let injector = injector.clone();
+            input_dc.on_message(Box::new(move |m: DataChannelMessage| {
+                if let Ok(ev) = serde_json::from_slice::<Input>(&m.data) {
+                    match ev {
+                        Input::Keyframe => keyframe.store(true, Ordering::Relaxed),
+                        ev if shared.allow_control.load(Ordering::Relaxed) => {
+                            let _ = injector.lock().unwrap().send(ev);
+                        }
+                        _ => {}
+                    }
+                }
+                Box::pin(async {})
+            }));
+        }
+
+        // Kênh gửi hình
+        let video_dc = pc.create_data_channel("video", Some(ordered())).await?;
+        {
+            let dc = video_dc.clone();
+            let stop = stop.clone();
+            let keyframe = keyframe.clone();
+            let rt = tokio::runtime::Handle::current();
+            video_dc.on_open(Box::new(move || {
+                let dc = dc.clone();
+                let stop = stop.clone();
+                let keyframe = keyframe.clone();
+                let rt = rt.clone();
+                std::thread::Builder::new()
+                    .name("capture".into())
+                    .spawn(move || video::stream_screen(dc, rt, stop, keyframe))
+                    .ok();
+                Box::pin(async {})
+            }));
+        }
+
+        let offer = pc.create_offer(None).await?;
+        let local = gather(&pc, offer).await?;
+        self.send(json!({"type": "signal", "to": peer, "data": {"sdp": local}}));
+        Ok(Session { role: Role::Host, peer, pc, stop, input_dc: Arc::new(Mutex::new(Some(input_dc))) })
+    }
+
+    async fn start_viewer(&mut self, peer: String) -> anyhow::Result<Session> {
+        let pc = new_peer().await?;
+        let stop = Arc::new(AtomicBool::new(false));
+        let input_slot: Arc<Mutex<Option<Arc<RTCDataChannel>>>> = Arc::new(Mutex::new(None));
+        self.watch_state(&pc, peer.clone(), Role::Viewer);
+
+        let shared = self.shared.clone();
+        let cmd_tx = self.cmd_tx.clone();
+        let count = std::sync::atomic::AtomicU64::new(0);
+        let decoder = video::spawn_decoder(
+            move |frame| {
+                let n = count.fetch_add(1, Ordering::Relaxed) + 1;
+                if n == 1 || n % 50 == 0 {
+                    log::info!("decoded frame #{n} {}x{}", frame.width, frame.height);
+                }
+                *shared.frame.lock().unwrap() = Some(frame);
+                shared.ctx.request_repaint();
+            },
+            move || {
+                let _ = cmd_tx.send(UiCmd::Input(Input::Keyframe));
+            },
+        );
+        let decoder = Arc::new(Mutex::new(decoder));
+
+        let slot = input_slot.clone();
+        pc.on_data_channel(Box::new(move |dc: Arc<RTCDataChannel>| {
+            match dc.label() {
+                "video" => {
+                    let decoder = decoder.clone();
+                    let re = Arc::new(Mutex::new(Reassembler::default()));
+                    dc.on_message(Box::new(move |m: DataChannelMessage| {
+                        if let Some(frame) = re.lock().unwrap().push(&m.data) {
+                            let _ = decoder.lock().unwrap().send(frame);
+                        }
+                        Box::pin(async {})
+                    }));
+                }
+                "input" => {
+                    *slot.lock().unwrap() = Some(dc);
+                }
+                _ => {}
+            }
+            Box::pin(async {})
+        }));
+
+        Ok(Session { role: Role::Viewer, peer, pc, stop, input_dc: input_slot })
+    }
+
+    async fn on_cmd(&mut self, cmd: UiCmd) {
+        match cmd {
+            UiCmd::Connect { id, password } => {
+                if self.session.is_some() {
+                    return self.emit(CoreEvent::ConnectError("Đang trong một phiên khác".into()));
+                }
+                self.pending_connect = Some(id.clone());
+                self.send(json!({"type": "connect", "to": id, "password": password}));
+                let internal = self.internal.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_secs(15)).await;
+                    let _ = internal.send(Internal::PeerGone(id, "__timeout".into()));
+                });
+            }
+            UiCmd::Disconnect => self.end_session(None, true).await,
+            UiCmd::Input(ev) => {
+                let Some(s) = &self.session else { return };
+                if s.role != Role::Viewer {
+                    return;
+                }
+                let dc = s.input_dc.lock().unwrap().clone();
+                if let Some(dc) = dc {
+                    if let Ok(data) = serde_json::to_vec(&ev) {
+                        let _ = dc.send(&Bytes::from(data)).await;
+                    }
+                }
+            }
+            UiCmd::Reconnect => {}
+        }
+    }
+
+    async fn on_internal(&mut self, ev: Internal) {
+        match ev {
+            Internal::PeerGone(peer, reason) if reason == "__timeout" => {
+                if self.pending_connect.as_deref() == Some(&peer) && self.session.is_none() {
+                    self.pending_connect = None;
+                    self.emit(CoreEvent::ConnectError("Hết thời gian chờ phản hồi".into()));
+                }
+            }
+            Internal::PeerGone(peer, reason) => {
+                if self.session.as_ref().map(|s| s.peer == peer).unwrap_or(false) {
+                    self.end_session(Some(reason), true).await;
+                }
+            }
+        }
+    }
+}
+
+fn ordered() -> RTCDataChannelInit {
+    RTCDataChannelInit { ordered: Some(true), ..Default::default() }
+}
+
+async fn new_peer() -> anyhow::Result<Arc<RTCPeerConnection>> {
+    let mut m = MediaEngine::default();
+    m.register_default_codecs()?;
+    let registry = register_default_interceptors(Registry::new(), &mut m)?;
+    let api = APIBuilder::new().with_media_engine(m).with_interceptor_registry(registry).build();
+    let cfg = RTCConfiguration {
+        ice_servers: vec![RTCIceServer {
+            urls: vec!["stun:stun.l.google.com:19302".into(), "stun:stun1.l.google.com:19302".into()],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    Ok(Arc::new(api.new_peer_connection(cfg).await?))
+}
+
+/// Đặt local description và chờ thu thập xong ICE candidate (không cần trickle ICE).
+async fn gather(pc: &Arc<RTCPeerConnection>, desc: RTCSessionDescription) -> anyhow::Result<RTCSessionDescription> {
+    let mut done = pc.gathering_complete_promise().await;
+    pc.set_local_description(desc).await?;
+    let _ = tokio::time::timeout(Duration::from_secs(5), done.recv()).await;
+    pc.local_description().await.ok_or_else(|| anyhow::anyhow!("không có local description"))
+}
+
+/// Vòng lặp chính của lõi, chạy suốt đời ứng dụng.
+pub async fn run(
+    shared: Arc<Shared>,
+    cmd_tx: UnboundedSender<UiCmd>,
+    mut cmd_rx: UnboundedReceiver<UiCmd>,
+    ui: std::sync::mpsc::Sender<CoreEvent>,
+) {
+    let mut backoff = 1u64;
+    let mut my_id = config::load_id();
+    loop {
+        let emit = |text: String, ok: bool| {
+            let _ = ui.send(CoreEvent::Server { text, ok });
+            shared.ctx.request_repaint();
+        };
+        emit("Đang tìm máy chủ…".into(), false);
+        let url = tokio::task::spawn_blocking(config::resolve_server).await.unwrap_or_default();
+        emit(format!("Đang kết nối {url}…"), false);
+
+        let conn = tokio::time::timeout(Duration::from_secs(15), tokio_tungstenite::connect_async(url.as_str())).await;
+        let ws = match conn {
+            Ok(Ok((ws, _))) => ws,
+            Ok(Err(e)) => {
+                emit(format!("Không kết nối được máy chủ ({e}), thử lại sau {backoff}s"), false);
+                wait_or_reconnect(&mut cmd_rx, backoff).await;
+                backoff = (backoff * 2).min(30);
+                continue;
+            }
+            Err(_) => {
+                emit(format!("Máy chủ không phản hồi, thử lại sau {backoff}s"), false);
+                wait_or_reconnect(&mut cmd_rx, backoff).await;
+                backoff = (backoff * 2).min(30);
+                continue;
+            }
+        };
+        backoff = 1;
+        let (mut sink, mut stream) = ws.split();
+        let (out_tx, mut out_rx) = unbounded_channel::<Value>();
+        let (internal_tx, mut internal_rx) = unbounded_channel::<Internal>();
+        let mut core = Core {
+            shared: shared.clone(),
+            ui: ui.clone(),
+            cmd_tx: cmd_tx.clone(),
+            out: out_tx,
+            internal: internal_tx,
+            my_id: my_id.clone(),
+            session: None,
+            pending_connect: None,
+            failed_attempts: 0,
+            locked_until: None,
+        };
+        core.send(json!({"type": "register", "id": my_id}));
+        let mut ping = tokio::time::interval(Duration::from_secs(25));
+
+        let reason = loop {
+            tokio::select! {
+                msg = stream.next() => match msg {
+                    Some(Ok(Message::Text(t))) => {
+                        if let Ok(v) = serde_json::from_str::<Value>(&t) { core.on_server_message(v).await; }
+                    }
+                    Some(Ok(Message::Close(_))) | None => break "Mất kết nối máy chủ",
+                    Some(Err(_)) => break "Mất kết nối máy chủ",
+                    _ => {}
+                },
+                Some(v) = out_rx.recv() => {
+                    if sink.send(Message::Text(v.to_string().into())).await.is_err() { break "Mất kết nối máy chủ"; }
+                }
+                Some(c) = cmd_rx.recv() => {
+                    if matches!(c, UiCmd::Reconnect) { break "Đang kết nối lại…"; }
+                    core.on_cmd(c).await;
+                }
+                Some(i) = internal_rx.recv() => core.on_internal(i).await,
+                _ = ping.tick() => {
+                    if sink.send(Message::Ping(Vec::new().into())).await.is_err() { break "Mất kết nối máy chủ"; }
+                }
+            }
+        };
+        my_id = core.my_id.clone();
+        core.end_session(Some(reason.into()), false).await;
+        emit(format!("{reason}, đang thử lại…"), false);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+}
+
+async fn wait_or_reconnect(cmd_rx: &mut UnboundedReceiver<UiCmd>, secs: u64) {
+    let deadline = tokio::time::sleep(Duration::from_secs(secs));
+    tokio::pin!(deadline);
+    loop {
+        tokio::select! {
+            _ = &mut deadline => return,
+            c = cmd_rx.recv() => match c {
+                Some(UiCmd::Reconnect) | None => return,
+                _ => {}
+            }
+        }
+    }
+}

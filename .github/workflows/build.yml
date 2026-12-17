@@ -3,9 +3,8 @@
 #            hoặc bấm "Run workflow" trong tab Actions (chỉ tạo file tải về ở trang Actions, không tạo Release).
 name: Build
 
+# Bản Electron cũ: chỉ build khi bấm "Run workflow" (bản chính giờ là Rust, xem native.yml)
 on:
-  push:
-    tags: ['v*']
   workflow_dispatch:
 
 permissions:

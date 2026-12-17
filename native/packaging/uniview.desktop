@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Uniview
+Comment=Điều khiển máy tính từ xa
+Exec=uniview
+Icon=preferences-desktop-remote-desktop
+Terminal=false
+Categories=Network;RemoteAccess;

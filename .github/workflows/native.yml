@@ -1,0 +1,108 @@
+# Build Uniview (bản Rust) cho Windows, macOS, Linux và đưa lên GitHub Releases.
+# Kích hoạt: đẩy tag dạng v0.2.0, hoặc bấm "Run workflow" trong tab Actions.
+name: Build native
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          - os: macos-13
+            target: x86_64-apple-darwin
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: native
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native
+
+      # NASM: để openh264 dùng mã SIMD (nhanh hơn ~4 lần)
+      - name: NASM (Windows)
+        if: runner.os == 'Windows'
+        uses: ilammy/setup-nasm@v1
+
+      - name: NASM (macOS)
+        if: runner.os == 'macOS'
+        run: brew install nasm
+
+      - name: Thư viện hệ thống (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            nasm clang libclang-dev pkg-config \
+            libxcb1-dev libxcb-randr0-dev libxcb-shm0-dev libxrandr-dev libxdo-dev libxtst-dev \
+            libxkbcommon-dev libwayland-dev libegl1-mesa-dev libgl1-mesa-dev libgbm-dev \
+            libdbus-1-dev libpipewire-0.3-dev libspa-0.2-dev
+
+      - name: Build
+        run: cargo build --release --target ${{ matrix.target }}
+
+      - name: Đóng gói (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          mkdir -p ../out
+          cp target/${{ matrix.target }}/release/uniview.exe ../out/Uniview-windows-x64.exe
+
+      - name: Đóng gói (macOS .app + .dmg)
+        if: runner.os == 'macOS'
+        run: |
+          ARCH=$([ "${{ matrix.target }}" = "aarch64-apple-darwin" ] && echo arm64 || echo x64)
+          APP=build/Uniview.app
+          mkdir -p $APP/Contents/MacOS ../out
+          cp target/${{ matrix.target }}/release/uniview $APP/Contents/MacOS/Uniview
+          cp packaging/Info.plist $APP/Contents/Info.plist
+          codesign --force --deep --sign - $APP
+          hdiutil create -volname Uniview -srcfolder build -ov -format UDZO ../out/Uniview-macos-$ARCH.dmg
+
+      - name: Đóng gói (Linux .deb + binary)
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p ../out
+          cp target/${{ matrix.target }}/release/uniview ../out/uniview-linux-x64
+          cargo install cargo-deb --locked
+          cargo deb --no-build --target ${{ matrix.target }} --output ../out/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: uniview-${{ matrix.target }}
+          path: out/*
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: out/*
+          generate_release_notes: true
