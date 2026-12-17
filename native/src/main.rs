@@ -442,7 +442,7 @@ impl App {
             _ => return,
         };
         if let Some(frame) = self.shared.frame.lock().unwrap().take() {
-            let img = egui::ColorImage::from_rgba_unmultiplied([frame.width, frame.height], &frame.rgba);
+            let img = frame.image;
             self.video_size = egui::vec2(frame.width as f32, frame.height as f32);
             self.frame_times.push_back(std::time::Instant::now());
             match &mut self.texture {

@@ -214,7 +214,8 @@ pub fn stream_screen(dc: Arc<RTCDataChannel>, rt: Handle, stop: Arc<AtomicBool>,
 pub struct Frame {
     pub width: usize,
     pub height: usize,
-    pub rgba: Vec<u8>,
+    /// Ready for upload as a texture: built on the decode thread so the UI thread only uploads it
+    pub image: eframe::egui::ColorImage,
 }
 
 /// Viewer-side decoder. `on_frame` receives new images; `on_error` is used to request a keyframe.
@@ -247,7 +248,9 @@ pub fn spawn_decoder(
                             let (w, h) = yuv.dimensions();
                             let mut rgba = vec![0u8; w * h * 4];
                             yuv.write_rgba8(&mut rgba);
-                            on_frame(Frame { width: w, height: h, rgba });
+                            // Opaque pixels: premultiplied == unmultiplied, so no per-pixel conversion needed
+                            let image = eframe::egui::ColorImage::from_rgba_premultiplied([w, h], &rgba);
+                            on_frame(Frame { width: w, height: h, image });
                         }
                         Ok(_) => {}
                         Err(e) => {
