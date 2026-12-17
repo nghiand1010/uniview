@@ -1,7 +1,7 @@
 //! Lõi mạng: kết nối signaling server, xử lý yêu cầu kết nối, dựng phiên WebRTC.
 
 use crate::proto::{Input, Reassembler};
-use crate::{config, inject, video};
+use crate::{clipboard, config, inject, video};
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
@@ -28,6 +28,8 @@ pub enum UiCmd {
     Connect { id: String, password: String },
     Disconnect,
     Input(Input),
+    /// Ctrl+V trên máy điều khiển: gửi clipboard mới nhất rồi dán ở máy kia
+    Paste,
     Reconnect,
 }
 
@@ -62,6 +64,7 @@ struct Session {
     pc: Arc<RTCPeerConnection>,
     stop: Arc<AtomicBool>,
     input_dc: Arc<Mutex<Option<Arc<RTCDataChannel>>>>,
+    clip: Arc<Mutex<Option<clipboard::Clip>>>,
 }
 
 enum Internal {
@@ -263,6 +266,27 @@ impl Core {
             }));
         }
 
+        // Kênh đồng bộ clipboard (chỉ khi cho phép điều khiển)
+        let clip_dc = pc.create_data_channel("clip", Some(ordered())).await?;
+        let clip = {
+            let shared = self.shared.clone();
+            let injector = injector.clone();
+            let paste_mod = if cfg!(target_os = "macos") { "Meta" } else { "Ctrl" };
+            let on_paste: Box<dyn Fn() + Send> = Box::new(move || {
+                let tx = injector.lock().unwrap().clone();
+                for (k, down) in [(paste_mod, true), ("v", true), ("v", false), (paste_mod, false)] {
+                    let _ = tx.send(Input::Key { k: k.into(), down });
+                }
+            });
+            clipboard::attach(
+                clip_dc,
+                tokio::runtime::Handle::current(),
+                stop.clone(),
+                Arc::new(move || shared.allow_control.load(Ordering::Relaxed)),
+                Some(on_paste),
+            )
+        };
+
         // Kênh gửi hình
         let video_dc = pc.create_data_channel("video", Some(ordered())).await?;
         {
@@ -286,7 +310,7 @@ impl Core {
         let offer = pc.create_offer(None).await?;
         let local = gather(&pc, offer).await?;
         self.send(json!({"type": "signal", "to": peer, "data": {"sdp": local}}));
-        Ok(Session { role: Role::Host, peer, pc, stop, input_dc: Arc::new(Mutex::new(Some(input_dc))) })
+        Ok(Session { role: Role::Host, peer, pc, stop, input_dc: Arc::new(Mutex::new(Some(input_dc))), clip: Arc::new(Mutex::new(Some(clip))) })
     }
 
     async fn start_viewer(&mut self, peer: String) -> anyhow::Result<Session> {
@@ -314,6 +338,10 @@ impl Core {
         let decoder = Arc::new(Mutex::new(decoder));
 
         let slot = input_slot.clone();
+        let clip_slot: Arc<Mutex<Option<clipboard::Clip>>> = Arc::new(Mutex::new(None));
+        let cslot = clip_slot.clone();
+        let cstop = stop.clone();
+        let rt = tokio::runtime::Handle::current();
         pc.on_data_channel(Box::new(move |dc: Arc<RTCDataChannel>| {
             match dc.label() {
                 "video" => {
@@ -329,12 +357,15 @@ impl Core {
                 "input" => {
                     *slot.lock().unwrap() = Some(dc);
                 }
+                "clip" => {
+                    *cslot.lock().unwrap() = Some(clipboard::attach(dc, rt.clone(), cstop.clone(), Arc::new(|| true), None));
+                }
                 _ => {}
             }
             Box::pin(async {})
         }));
 
-        Ok(Session { role: Role::Viewer, peer, pc, stop, input_dc: input_slot })
+        Ok(Session { role: Role::Viewer, peer, pc, stop, input_dc: input_slot, clip: clip_slot })
     }
 
     async fn on_cmd(&mut self, cmd: UiCmd) {
@@ -362,6 +393,19 @@ impl Core {
                     if let Ok(data) = serde_json::to_vec(&ev) {
                         let _ = dc.send(&Bytes::from(data)).await;
                     }
+                }
+            }
+            UiCmd::Paste => {
+                let Some(s) = &self.session else { return };
+                if s.role != Role::Viewer {
+                    return;
+                }
+                if let Some(c) = s.clip.lock().unwrap().as_ref() {
+                    return c.paste();
+                }
+                // Máy kia là bản cũ chưa có kênh clipboard: chỉ bấm Ctrl+V
+                for (k, down) in [("v", true), ("v", false)] {
+                    let _ = self.cmd_tx.send(UiCmd::Input(Input::Key { k: k.into(), down }));
                 }
             }
             UiCmd::Reconnect => {}

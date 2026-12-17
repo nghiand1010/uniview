@@ -1,6 +1,7 @@
 #![cfg_attr(all(not(debug_assertions), target_os = "windows"), windows_subsystem = "windows")]
 //! Uniview – điều khiển máy tính từ xa (bản Rust).
 
+mod clipboard;
 mod config;
 mod core;
 mod inject;
@@ -107,7 +108,9 @@ impl App {
         let mut visuals = egui::Visuals::dark();
         visuals.panel_fill = BG;
         visuals.window_fill = CARD;
-        cc.egui_ctx.set_visuals(visuals);
+        // Luôn dùng giao diện tối (không theo chế độ sáng/tối của hệ điều hành)
+        cc.egui_ctx.set_theme(egui::Theme::Dark);
+        cc.egui_ctx.set_visuals_of(egui::Theme::Dark, visuals);
         cc.egui_ctx.all_styles_mut(|s| {
             s.spacing.item_spacing = egui::vec2(8.0, 8.0);
             s.spacing.button_padding = egui::vec2(12.0, 6.0);
@@ -277,7 +280,7 @@ impl App {
                     ui.horizontal(|ui| {
                         let pass = self.shared.password.lock().unwrap().clone();
                         ui.label(RichText::new(pass).size(26.0).strong().monospace());
-                        if ui.button("↻").on_hover_text("Tạo mật khẩu mới").clicked() {
+                        if ui.button("Đổi").on_hover_text("Tạo mật khẩu mới").clicked() {
                             *self.shared.password.lock().unwrap() = new_password();
                         }
                     });
@@ -383,6 +386,18 @@ impl App {
             let size = self.video_size * scale;
             let rect = egui::Rect::from_center_size(avail.center(), size);
             ui.painter().image(tex.id(), rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+            // Bật bộ gõ của hệ điều hành (gõ tiếng Việt bằng Unikey/ibus/fcitx) khi đang điều khiển
+            if resp.has_focus() {
+                let cursor = ctx.input(|i| i.pointer.hover_pos()).filter(|p| rect.contains(*p)).unwrap_or(rect.center());
+                ctx.output_mut(|o| {
+                    o.ime = Some(egui::output::IMEOutput {
+                        purpose: egui::IMEPurpose::Normal,
+                        rect,
+                        cursor_rect: egui::Rect::from_min_size(cursor, egui::vec2(1.0, 16.0)),
+                        should_interrupt_composition: false,
+                    });
+                });
+            }
             self.capture_input(ctx, rect);
         });
 
@@ -448,9 +463,23 @@ impl App {
                         self.send_input(Input::Text { s });
                     }
                 }
+                // Bộ gõ (IME): chữ đã ghép xong, ví dụ "việt" từ ibus-unikey
+                egui::Event::Ime(egui::ImeEvent::Commit(s)) => {
+                    if !s.is_empty() {
+                        self.send_input(Input::Text { s });
+                    }
+                }
+                egui::Event::Ime(egui::ImeEvent::DeleteSurrounding { before_chars, .. }) => {
+                    for _ in 0..before_chars.min(64) {
+                        self.tap("Backspace");
+                    }
+                }
                 egui::Event::Copy => self.tap("c"),
                 egui::Event::Cut => self.tap("x"),
-                egui::Event::Paste(_) => self.tap("v"),
+                // Dán: gửi clipboard (chữ hoặc ảnh) sang máy kia rồi mới bấm Ctrl+V ở đó
+                egui::Event::Paste(_) | egui::Event::PasteImage(_) => {
+                    let _ = self.cmd.send(UiCmd::Paste);
+                }
                 egui::Event::Key { key, pressed, .. } => {
                     let name = key.name();
                     let printable = name.chars().count() == 1 || key == Key::Space;
@@ -475,7 +504,7 @@ impl App {
         let Some(peer) = self.hosting.clone() else { return };
         egui::Panel::top("host").frame(egui::Frame::new().fill(Color32::from_rgb(127, 29, 29)).inner_margin(6.0)).show(root, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new(format!("🔴 Máy của bạn đang được điều khiển bởi {}", format_id(&peer))).color(Color32::WHITE).strong());
+                ui.label(RichText::new(format!("● Máy của bạn đang được điều khiển bởi {}", format_id(&peer))).color(Color32::WHITE).strong());
                 if ui.add(egui::Button::new(RichText::new("Ngắt kết nối").color(Color32::WHITE)).fill(RED)).clicked() {
                     let _ = self.cmd.send(UiCmd::Disconnect);
                 }

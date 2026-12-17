@@ -1,6 +1,6 @@
 [package]
 name = "uniview"
-version = "0.2.1"
+version = "0.2.2"
 edition = "2021"
 description = "Điều khiển máy tính từ xa miễn phí, đa nền tảng"
 license = "MIT"
@@ -24,6 +24,11 @@ rand = "0.8"
 anyhow = "1"
 log = "0.4"
 env_logger = "0.11"
+arboard = { version = "3", features = ["image-data", "wayland-data-control"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_DataExchange"] }
 
 [package.metadata.deb]
 maintainer = "nghiand1010 <10672343+nghiand1010@users.noreply.github.com>"

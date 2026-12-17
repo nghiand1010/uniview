@@ -80,6 +80,6 @@ Rồi sửa `server.json` thành địa chỉ máy chủ mới (`wss://...`) đ�
 
 - TURN server cho mạng chặn chặt (hiện chỉ dùng STUN)
 - Hộp thoại "Cho phép / Từ chối" khi có người kết nối
-- Đồng bộ clipboard, truyền file, chat, âm thanh
+- Truyền file, chat, âm thanh
 - Chọn màn hình khi có nhiều màn hình
 - Truy cập không cần người ngồi máy (mật khẩu cố định, chạy nền khi khởi động)
