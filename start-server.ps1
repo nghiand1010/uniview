@@ -3,6 +3,10 @@
 # Mỗi lần chạy, Quick Tunnel sinh địa chỉ MỚI. Script sẽ:
 #   - ghi địa chỉ vào app\config.json (cho bản chạy từ mã nguồn)
 #   - ghi vào server.json và đẩy lên GitHub (nếu đã có repo) để các bản app đã cài tự cập nhật.
+#
+# LƯU Ý: máy chủ chính hiện chạy trên Cloudflare Workers (thư mục server-worker, deploy bằng
+# "npx wrangler deploy"). Chạy script này sẽ chuyển TẤT CẢ app sang máy này. Muốn quay lại Workers:
+# sửa server.json thành wss://uniview.uniview-worker.workers.dev rồi đẩy lên GitHub.
 
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot

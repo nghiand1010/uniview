@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 /// File trên GitHub chứa địa chỉ máy chủ hiện tại (start-server.ps1 tự cập nhật).
 pub const SERVER_LIST_URL: &str = "https://raw.githubusercontent.com/nghiand1010/uniview/main/server.json";
-pub const FALLBACK_SERVER: &str = "ws://localhost:8098";
+pub const FALLBACK_SERVER: &str = "wss://uniview.uniview-worker.workers.dev";
 
 fn dir() -> Option<PathBuf> {
     let d = match std::env::var_os("UNIVIEW_HOME") {
