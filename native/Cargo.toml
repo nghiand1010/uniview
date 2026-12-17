@@ -1,6 +1,6 @@
 [package]
 name = "uniview"
-version = "0.3.1"
+version = "0.3.2"
 edition = "2021"
 description = "Free, cross-platform remote desktop control"
 license = "MIT"

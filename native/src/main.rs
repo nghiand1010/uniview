@@ -172,6 +172,8 @@ struct App {
     all_cjk_fonts: bool,
     /// Which copy button was clicked last, and when
     copied: Option<(u8, std::time::Instant)>,
+    /// Arrival times of recent video frames (for the fps counter)
+    frame_times: std::collections::VecDeque<std::time::Instant>,
 }
 
 impl App {
@@ -234,6 +236,7 @@ impl App {
             server_override: config::load_server_override(),
             all_cjk_fonts: false,
             copied: None,
+            frame_times: std::collections::VecDeque::new(),
         }
     }
 
@@ -441,6 +444,7 @@ impl App {
         if let Some(frame) = self.shared.frame.lock().unwrap().take() {
             let img = egui::ColorImage::from_rgba_unmultiplied([frame.width, frame.height], &frame.rgba);
             self.video_size = egui::vec2(frame.width as f32, frame.height as f32);
+            self.frame_times.push_back(std::time::Instant::now());
             match &mut self.texture {
                 Some(t) => t.set(img, egui::TextureOptions::LINEAR),
                 None => self.texture = Some(ctx.load_texture("remote", img, egui::TextureOptions::LINEAR)),
@@ -452,6 +456,10 @@ impl App {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(tf(K::Controlling, &[&format_id(&peer)])).strong());
                 ui.label(RichText::new(&state).color(MUTED));
+                while self.frame_times.front().is_some_and(|t| t.elapsed().as_secs_f32() > 1.0) {
+                    self.frame_times.pop_front();
+                }
+                ui.label(RichText::new(format!("{} fps", self.frame_times.len())).color(MUTED).monospace());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.add(egui::Button::new(RichText::new(t(K::Disconnect)).color(Color32::WHITE)).fill(RED)).clicked() {
                         disconnect = true;

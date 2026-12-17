@@ -14,7 +14,10 @@ use webrtc::data_channel::RTCDataChannel;
 
 const FPS: u32 = 25;
 const MAX_WIDTH: u32 = 1920;
-const MAX_BUFFERED: usize = 1_500_000;
+/// Most encoded video allowed to wait in the send queue. Kept small so a slow network drops
+/// frames (lower fps) instead of building up seconds of delay; input shares the same connection.
+const MAX_BUFFERED: usize = 192 * 1024;
+const BITRATE: u32 = 3_000_000;
 
 fn primary_monitor() -> anyhow::Result<xcap::Monitor> {
     let monitors = xcap::Monitor::all()?;
@@ -113,7 +116,7 @@ fn new_encoder() -> anyhow::Result<Encoder> {
     let cfg = EncoderConfig::new()
         .usage_type(UsageType::ScreenContentRealTime)
         .complexity(Complexity::Low)
-                .bitrate(BitRate::from_bps(5_000_000))
+        .bitrate(BitRate::from_bps(BITRATE))
         .max_frame_rate(FrameRate::from_hz(FPS as f32));
     Ok(Encoder::with_api_config(OpenH264API::from_source(), cfg)?)
 }
