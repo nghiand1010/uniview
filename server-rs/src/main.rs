@@ -1,10 +1,10 @@
 //! Uniview signaling server (Rust).
-//! - Cấp ID cho mỗi máy, chuyển yêu cầu kết nối và tín hiệu WebRTC giữa 2 máy.
-//! - Không đi qua đây: hình ảnh màn hình và thao tác chuột/phím (đi thẳng P2P, mã hoá DTLS).
-//! Giao thức giống hệt server/server.js nên app Electron và app Rust đều dùng được.
+//! - Assigns an ID to each machine and relays connection requests and WebRTC signaling between 2 machines.
+//! - Does NOT pass through here: screen images and mouse/keyboard input (direct P2P, DTLS-encrypted).
+//! The protocol is identical to server/server.js, so both the Electron app and the Rust app can use it.
 //!
-//! Chạy: uniview-server            (cổng 8080)
-//!       PORT=8098 uniview-server   (hoặc: uniview-server 8098)
+//! Run:  uniview-server            (port 8080)
+//!       PORT=8098 uniview-server   (or: uniview-server 8098)
 
 use futures_util::{SinkExt, StreamExt};
 use rand::Rng;
@@ -29,7 +29,7 @@ struct Client {
 #[derive(Default)]
 struct State {
     clients: HashMap<String, Client>,
-    /// id -> đối tác (sau khi máy được điều khiển đồng ý)
+    /// id -> peer (after the controlled machine accepts)
     pairs: HashMap<String, String>,
     next_conn: u64,
 }
@@ -53,7 +53,7 @@ impl State {
         }
     }
 
-    /// Huỷ ghép cặp và báo "bye" cho đối tác
+    /// Unpair and send "bye" to the peer
     fn unpair(&mut self, id: &str) {
         if let Some(partner) = self.pairs.remove(id) {
             self.pairs.remove(&partner);
@@ -96,7 +96,7 @@ async fn main() -> std::io::Result<()> {
     }
 }
 
-/// Đọc trước phần header HTTP: nếu là WebSocket thì nâng cấp, nếu không thì trả trang trạng thái.
+/// Peek at the HTTP header: upgrade if it is a WebSocket request, otherwise return a status page.
 async fn handle(stream: TcpStream, state: Shared) -> anyhow_lite::Result<()> {
     let mut buf = [0u8; 4096];
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -133,7 +133,7 @@ async fn handle(stream: TcpStream, state: Shared) -> anyhow_lite::Result<()> {
     let (mut sink, mut source) = ws.split();
     let (tx, mut rx) = unbounded_channel::<Message>();
 
-    // Luồng ghi: gửi mọi thứ trong hàng đợi ra socket
+    // Writer task: send everything in the queue out to the socket
     let writer = tokio::spawn(async move {
         while let Some(m) = rx.recv().await {
             if sink.send(m).await.is_err() {
@@ -165,7 +165,7 @@ async fn handle(stream: TcpStream, state: Shared) -> anyhow_lite::Result<()> {
                         }
                     }
                     Message::Close(_) => break,
-                    _ => {} // Ping/Pong do thư viện tự xử lý
+                    _ => {} // Ping/Pong are handled by the library
                 }
             }
             _ = ping.tick() => {
@@ -175,7 +175,7 @@ async fn handle(stream: TcpStream, state: Shared) -> anyhow_lite::Result<()> {
         }
     }
 
-    // Ngắt kết nối: huỷ ghép cặp, xoá khỏi danh sách
+    // Disconnect: unpair and remove from the list
     if let Some(id) = &my_id {
         let mut st = state.lock().unwrap();
         st.unpair(id);
@@ -214,7 +214,7 @@ fn on_message(state: &Shared, tx: &UnboundedSender<Message>, conn: u64, my_id: &
     log(format!("{me} -> {to} {kind}"));
 
     match kind {
-        // Máy điều khiển xin kết nối -> chuyển mật khẩu để máy được điều khiển tự kiểm tra
+        // Controller requests a connection -> forward the password for the controlled machine to verify itself
         "connect" => {
             if !target_online || to == me {
                 st.send(&me, json!({"type": "connect-response", "from": to, "ok": false, "reason": "ID không tồn tại hoặc đang offline"}));
@@ -223,7 +223,7 @@ fn on_message(state: &Shared, tx: &UnboundedSender<Message>, conn: u64, my_id: &
             let password: String = msg["password"].as_str().unwrap_or("").chars().take(64).collect();
             st.send(&to, json!({"type": "connect-request", "from": me, "password": password}));
         }
-        // Máy được điều khiển trả lời; nếu đồng ý thì ghi nhận cặp
+        // Controlled machine replies; if it accepts, record the pair
         "connect-response" => {
             if !target_online {
                 return;
@@ -241,7 +241,7 @@ fn on_message(state: &Shared, tx: &UnboundedSender<Message>, conn: u64, my_id: &
             }
             st.send(&to, reply);
         }
-        // Tín hiệu WebRTC chỉ được chuyển giữa 2 máy đã ghép cặp
+        // WebRTC signals are only relayed between 2 paired machines
         "signal" => {
             if st.pairs.get(&me) == Some(&to) {
                 st.send(&to, json!({"type": "signal", "from": me, "data": msg["data"]}));
@@ -252,7 +252,7 @@ fn on_message(state: &Shared, tx: &UnboundedSender<Message>, conn: u64, my_id: &
     }
 }
 
-/// Kiểu lỗi gọn nhẹ (không cần thêm thư viện anyhow).
+/// Lightweight error type (no need for the anyhow crate).
 mod anyhow_lite {
     pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 }

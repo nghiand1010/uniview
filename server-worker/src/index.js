@@ -1,8 +1,8 @@
-// Uniview signaling server chạy trên Cloudflare Workers (miễn phí, địa chỉ cố định *.workers.dev).
-// Cùng giao thức với server/server.js và server-rs: register / connect / connect-response / signal / bye.
-// Mọi máy kết nối vào MỘT Durable Object ("global") để tìm thấy nhau.
-// Dùng WebSocket Hibernation: khi không có tin nhắn, Durable Object ngủ và không tính thời gian chạy.
-// Thông tin mỗi kết nối (id, đối tác) được lưu trong "attachment" của socket nên không mất khi ngủ.
+// Uniview signaling server running on Cloudflare Workers (free, fixed *.workers.dev address).
+// Same protocol as server/server.js and server-rs: register / connect / connect-response / signal / bye.
+// All machines connect to ONE Durable Object ("global") so they can find each other.
+// Uses WebSocket Hibernation: when there are no messages, the Durable Object sleeps and is not billed for run time.
+// Per-connection info (id, peer) is stored in the socket's "attachment" so it survives hibernation.
 import { DurableObject } from "cloudflare:workers";
 
 const MAX_MSG = 64 * 1024;
@@ -50,7 +50,7 @@ export class Hub extends DurableObject {
       if (!this.find(id)) return id;
     }
   }
-  // Huỷ ghép cặp và báo "bye" cho đối tác
+  // Unpair and send "bye" to the peer
   unpair(ws) {
     const me = this.att(ws);
     if (!me.partner) return;
@@ -86,7 +86,7 @@ export class Hub extends DurableObject {
     const target = to && to !== me.id ? this.find(to) : null;
 
     switch (msg.type) {
-      // Máy điều khiển xin kết nối -> chuyển mật khẩu để máy được điều khiển tự kiểm tra
+      // Controller requests a connection -> forward the password for the controlled machine to verify itself
       case "connect":
         if (!target) {
           this.send(ws, { type: "connect-response", from: to, ok: false, reason: "ID không tồn tại hoặc đang offline" });
@@ -94,7 +94,7 @@ export class Hub extends DurableObject {
         }
         this.send(target, { type: "connect-request", from: me.id, password: String(msg.password ?? "").slice(0, 64) });
         break;
-      // Máy được điều khiển trả lời; nếu đồng ý thì ghi nhận cặp
+      // Controlled machine replies; if it accepts, record the pair
       case "connect-response": {
         if (!target) return;
         const ok = msg.ok === true;
@@ -109,7 +109,7 @@ export class Hub extends DurableObject {
         this.send(target, reply);
         break;
       }
-      // Tín hiệu WebRTC chỉ được chuyển giữa 2 máy đã ghép cặp
+      // WebRTC signals are only relayed between 2 paired machines
       case "signal":
         if (target && me.partner === to) this.send(target, { type: "signal", from: me.id, data: msg.data });
         break;

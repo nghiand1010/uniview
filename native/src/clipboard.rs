@@ -1,12 +1,12 @@
-//! Đồng bộ clipboard (chữ và ảnh) giữa 2 máy qua DataChannel "clip".
+//! Clipboard sync (text and images) between the two machines over the "clip" DataChannel.
 //!
-//! Mỗi bên có 1 luồng: định kỳ đọc clipboard của máy mình, thấy đổi thì gửi sang;
-//! nhận được từ máy kia thì ghi vào clipboard máy mình (và ghi nhớ để không gửi ngược lại).
-//! Khi người điều khiển bấm Ctrl+V, viewer gửi clipboard mới nhất kèm cờ "dán ngay" để
-//! máy được điều khiển dán đúng nội dung vừa nhận (tránh dán nội dung cũ).
+//! Each side runs one thread: it periodically reads the local clipboard and sends it when it changes;
+//! content received from the other machine is written to the local clipboard (and remembered so it is not echoed back).
+//! When the controller presses Ctrl+V, the viewer sends the latest clipboard with a "paste now" flag so
+//! the controlled machine pastes exactly the content just received (not stale content).
 //!
-//! Gói tin (đã ghép từ các mảnh của proto::chunk_frame): [loại | cờ] + dữ liệu
-//!   loại 1 = chữ UTF-8, 2 = ảnh PNG, 3 = chỉ dán; cờ 0x80 = dán ngay sau khi ghi.
+//! Packet (reassembled from proto::chunk_frame pieces): [kind | flags] + data
+//!   kind 1 = UTF-8 text, 2 = PNG image, 3 = paste only; flag 0x80 = paste right after writing.
 
 use crate::proto::{chunk_frame, Reassembler};
 use bytes::Bytes;
@@ -26,7 +26,7 @@ const PASTE: u8 = 0x80;
 const MAX_TEXT: usize = 4 * 1024 * 1024;
 const MAX_IMAGE_PX: usize = 8192 * 8192;
 const POLL: Duration = Duration::from_millis(300);
-/// Đọc ảnh tốn thời gian hơn: trên macOS/Linux (không có số thứ tự clipboard) chỉ kiểm tra mỗi 1 giây
+/// Reading images is more expensive: on macOS/Linux (no clipboard sequence number) only check every 1 second
 const IMAGE_POLL: Duration = Duration::from_millis(1000);
 
 enum Cmd {
@@ -34,7 +34,7 @@ enum Cmd {
     Paste,
 }
 
-/// Tay cầm để giao diện yêu cầu "dán" (Ctrl+V) qua kênh clipboard.
+/// Handle that lets the UI request a "paste" (Ctrl+V) through the clipboard channel.
 pub struct Clip {
     tx: Sender<Cmd>,
 }
@@ -51,14 +51,14 @@ enum Content {
     Image { w: usize, h: usize, rgba: Vec<u8> },
 }
 
-/// Một đối tượng clipboard dùng suốt đời chương trình (trên Linux, nội dung ta ghi chỉ còn khi nó còn sống).
+/// A single clipboard object kept for the program's lifetime (on Linux, content we set only persists while it is alive).
 fn board() -> &'static Mutex<Option<arboard::Clipboard>> {
     static B: OnceLock<Mutex<Option<arboard::Clipboard>>> = OnceLock::new();
     B.get_or_init(|| {
         Mutex::new(match arboard::Clipboard::new() {
             Ok(c) => Some(c),
             Err(e) => {
-                log::warn!("không mở được clipboard: {e}");
+                log::warn!("failed to open clipboard: {e}");
                 None
             }
         })
@@ -103,7 +103,7 @@ fn hash(c: &Option<Content>) -> u64 {
     h.finish()
 }
 
-/// Số thứ tự clipboard của Windows: tăng mỗi khi clipboard đổi (kiểm tra rất rẻ).
+/// Windows clipboard sequence number: increments whenever the clipboard changes (very cheap to check).
 #[cfg(windows)]
 fn seq() -> Option<u32> {
     Some(unsafe { windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber() })
@@ -141,7 +141,7 @@ fn encode(c: &Content, flags: u8) -> Option<Vec<u8>> {
     }
 }
 
-/// Trả về (nội dung, có dán ngay không)
+/// Returns (content, whether to paste immediately)
 fn decode(data: &[u8]) -> Option<(Option<Content>, bool)> {
     let (&head, body) = data.split_first()?;
     let paste = head & PASTE != 0;
@@ -160,9 +160,9 @@ fn decode(data: &[u8]) -> Option<(Option<Content>, bool)> {
     }
 }
 
-/// Gắn đồng bộ clipboard vào kênh `dc`.
-/// - `allowed`: có được phép đồng bộ lúc này không (máy được điều khiển: chỉ khi cho phép điều khiển).
-/// - `on_paste`: máy được điều khiển truyền vào hàm bấm Ctrl+V; viewer truyền None.
+/// Attach clipboard sync to channel `dc`.
+/// - `allowed`: whether syncing is currently allowed (controlled machine: only when control is allowed).
+/// - `on_paste`: the controlled machine passes a function that presses Ctrl+V; the viewer passes None.
 pub fn attach(
     dc: Arc<RTCDataChannel>,
     rt: tokio::runtime::Handle,
@@ -184,7 +184,7 @@ pub fn attach(
 
     let send = move |payload: Vec<u8>| {
         let dc = dc.clone();
-        log::info!("clipboard: gửi loại {} ({} byte)", payload[0], payload.len());
+        log::info!("clipboard: sent kind {} ({} bytes)", payload[0], payload.len());
         let chunks = chunk_frame(&payload);
         rt.block_on(async move {
             for c in chunks {
@@ -198,7 +198,7 @@ pub fn attach(
     std::thread::Builder::new()
         .name("clipboard".into())
         .spawn(move || {
-            // Không gửi nội dung đang có sẵn lúc mới kết nối, chỉ gửi khi người dùng copy cái mới
+            // Do not send content already present at connect time; only send when the user copies something new
             let mut last = hash(&read(true));
             let mut last_seq = seq();
             let mut last_image_check = Instant::now();
@@ -211,11 +211,11 @@ pub fn attach(
                         if !allowed() {
                             continue;
                         }
-                        log::info!("clipboard: nhận loại {} ({} byte)", data.first().copied().unwrap_or(0), data.len());
+                        log::info!("clipboard: received kind {} ({} bytes)", data.first().copied().unwrap_or(0), data.len());
                         let Some((content, paste)) = decode(&data) else { continue };
                         if let Some(c) = content {
                             write(c);
-                            // Đọc lại đúng như vòng kiểm tra sẽ đọc, để không gửi ngược sang máy kia
+                            // Read back exactly as the polling loop would, so it is not sent back to the other machine
                             last = hash(&read(true));
                             last_seq = seq();
                         }
@@ -240,7 +240,7 @@ pub fn attach(
                         if !allowed() {
                             continue;
                         }
-                        // Windows: chỉ đọc khi số thứ tự clipboard đổi
+                        // Windows: only read when the clipboard sequence number changes
                         let with_image = match seq() {
                             Some(s) => {
                                 if Some(s) == last_seq {
@@ -258,7 +258,7 @@ pub fn attach(
                             }
                         };
                         let cur = read(with_image);
-                        // Chưa tới lượt kiểm tra ảnh và không có chữ: giữ nguyên
+                        // Not yet time to check for images and no text: leave unchanged
                         if cur.is_none() && !with_image {
                             continue;
                         }

@@ -2,7 +2,7 @@
 name = "uniview"
 version = "0.2.2"
 edition = "2021"
-description = "Điều khiển máy tính từ xa miễn phí, đa nền tảng"
+description = "Free, cross-platform remote desktop control"
 license = "MIT"
 
 [dependencies]
@@ -33,7 +33,7 @@ windows-sys = { version = "0.61", features = ["Win32_System_DataExchange"] }
 [package.metadata.deb]
 maintainer = "nghiand1010 <10672343+nghiand1010@users.noreply.github.com>"
 section = "net"
-extended-description = "Ứng dụng điều khiển máy tính từ xa miễn phí, đa nền tảng (Uniview)."
+extended-description = "Free, cross-platform remote desktop control application (Uniview)."
 depends = "$auto"
 assets = [
   ["target/release/uniview", "usr/bin/uniview", "755"],
@@ -47,6 +47,6 @@ codegen-units = 1
 strip = true
 panic = "abort"
 
-# Thư viện nén video cần tối ưu cả ở bản debug, nếu không sẽ rất chậm
+# The video codec libraries need optimization even in debug builds, otherwise they are very slow
 [profile.dev.package."*"]
 opt-level = 2

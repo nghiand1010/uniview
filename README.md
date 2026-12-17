@@ -1,104 +1,111 @@
-# Uniview – điều khiển máy tính từ xa miễn phí
+# Uniview – free remote desktop
 
-Ứng dụng kiểu TeamViewer/AnyDesk, mã nguồn mở, viết bằng **Rust**, chạy trên **Windows, macOS, Linux**.
+A free, open-source remote desktop app in the spirit of TeamViewer/AnyDesk, written in **Rust**, for **Windows, macOS and Linux**.
 
-- Mỗi máy có **ID 9 số** và **mật khẩu ngẫu nhiên**.
-- Người hỗ trợ nhập ID + mật khẩu → xem màn hình và điều khiển chuột/bàn phím.
-- Hình ảnh (H.264) và thao tác đi **trực tiếp giữa 2 máy (P2P)** qua WebRTC, được mã hoá (DTLS). Máy chủ chỉ làm "tổng đài" ghép nối, không nhìn thấy màn hình.
+- Each computer gets a **9-digit ID** and a **random password**.
+- A helper enters the ID and password to view the screen and, if the user allows it, control the mouse and keyboard.
+- A banner with a **Disconnect** button is always shown on the controlled computer.
+- Screen (H.264), input and clipboard travel **peer-to-peer** over WebRTC, encrypted with DTLS. The signaling server only pairs the two computers and never sees the screen.
 
-## Tải về
+## Download
 
-Trang [Releases](https://github.com/nghiand1010/uniview/releases/latest):
+From the [Releases](https://github.com/nghiand1010/uniview/releases/latest) page:
 
-| Hệ điều hành | File |
+| OS | File |
 |---|---|
-| Windows 10/11 | `Uniview-windows-x64.exe` (chạy luôn, không cần cài) |
-| macOS chip M | `Uniview-macos-arm64.dmg` |
-| macOS Intel | `Uniview-macos-x64.dmg` |
-| Ubuntu 24.04+ | `uniview_<phiên bản>_amd64.deb` (`sudo apt install ./uniview_*.deb`) hoặc `uniview-linux-x64` |
+| Windows 10/11 | `Uniview-windows-x64.exe` (portable, no installer) |
+| macOS (Apple silicon) | `Uniview-macos-arm64.dmg` |
+| macOS (Intel) | `Uniview-macos-x64.dmg` |
+| Ubuntu 24.04+ | `uniview_<version>_amd64.deb` (`sudo apt install ./uniview_*.deb`) or `uniview-linux-x64` |
 
-App tự tìm máy chủ: đọc [server.json](server.json) trên GitHub; nếu không đọc được thì dùng
+The app finds its server by reading [server.json](server.json) from GitHub; if that fails it falls back to
 `wss://uniview.uniview-worker.workers.dev`.
 
-## Cấu trúc
+The app's user interface is currently in Vietnamese.
+
+## Features
+
+- ID + password, 1-minute lockout after 5 wrong passwords
+- Screen viewing at ~25 fps (H.264 with SIMD), fit-to-window and full screen
+- Mouse (left/right/middle, wheel) and keyboard control; view-only mode
+- Two-way clipboard sync for text and images
+- Typing through the OS input method (e.g. Vietnamese with ibus-unikey / Unikey)
+- Automatic reconnect to the server, keeps the same ID between launches
+
+## Project layout
 
 ```
 Uniview/
-├── native/          Ứng dụng desktop (Rust)
+├── native/            Desktop app (Rust)
 │   └── src/
-│       ├── main.rs    Giao diện (egui)
-│       ├── core.rs    Kết nối máy chủ + WebRTC
-│       ├── video.rs   Chụp màn hình (xcap) + nén/giải nén H.264 (openh264)
-│       ├── inject.rs  Giả lập chuột/bàn phím (enigo)
-│       ├── proto.rs   Giao thức điều khiển, chia gói hình
-│       └── config.rs  ID, địa chỉ máy chủ
-├── server-worker/   Máy chủ chính: Cloudflare Workers (miễn phí, địa chỉ cố định)
-├── server-rs/       Máy chủ Rust để tự host (1 file chạy, có Dockerfile)
-├── server.json      Địa chỉ máy chủ hiện tại (app đọc file này)
-└── start-server.ps1 Chạy máy chủ trên máy Windows + Cloudflare Quick Tunnel (dự phòng)
+│       ├── main.rs      UI (egui)
+│       ├── core.rs      Signaling client + WebRTC sessions
+│       ├── video.rs     Screen capture (xcap) + H.264 encode/decode (openh264)
+│       ├── inject.rs    Mouse/keyboard injection (enigo)
+│       ├── clipboard.rs Clipboard sync (arboard)
+│       ├── proto.rs     Input protocol, frame chunking
+│       └── config.rs    ID storage, server discovery
+├── server-worker/     Main signaling server: Cloudflare Workers (free, fixed address)
+├── server-rs/         Self-hosted signaling server in Rust (single binary, Dockerfile)
+├── server.json        Current server address (read by the app)
+└── start-server.ps1   Run the server on a Windows PC behind a Cloudflare Quick Tunnel (fallback)
 ```
 
-## Build từ mã nguồn
+## Building from source
 
-Cần Rust (rustup) và **NASM** (để bộ nén H.264 dùng SIMD, nhanh hơn ~4 lần).
-Windows cần thêm Visual Studio Build Tools (C++).
+Requires Rust (rustup) and **NASM** (lets the H.264 encoder use SIMD, about 4× faster).
+Windows also needs Visual Studio Build Tools (C++ workload).
 
 ```powershell
 cd native; cargo build --release     # -> target/release/uniview(.exe)
 ```
 
-Linux cần thêm: `sudo apt install nasm clang libclang-dev pkg-config libxcb1-dev libxrandr-dev libxdo-dev libxtst-dev libxkbcommon-dev libwayland-dev libgl1-mesa-dev libegl1-mesa-dev libgbm-dev libdbus-1-dev libpipewire-0.3-dev libspa-0.2-dev`
+Linux also needs: `sudo apt install nasm clang libclang-dev pkg-config libxcb1-dev libxrandr-dev libxdo-dev libxtst-dev libxkbcommon-dev libwayland-dev libgl1-mesa-dev libegl1-mesa-dev libgbm-dev libdbus-1-dev libpipewire-0.3-dev libspa-0.2-dev`
 
-GitHub Actions ([native.yml](.github/workflows/native.yml)) build cả 3 hệ điều hành; đẩy tag `v*` để phát hành.
+GitHub Actions ([native.yml](.github/workflows/native.yml)) builds all three platforms; push a `v*` tag to publish a release.
 
-Biến môi trường hữu ích khi thử:
-- `UNIVIEW_SERVER=ws://localhost:8080` – dùng máy chủ khác
-- `UNIVIEW_PASSWORD=...` – mật khẩu cố định
-- `RUST_LOG=info` – in log
+Useful environment variables for testing:
+- `UNIVIEW_SERVER=ws://localhost:8080` – use a different server
+- `UNIVIEW_PASSWORD=...` – fixed password
+- `RUST_LOG=info` – enable logging
 
-## Máy chủ
+## Signaling server
 
-**Cloudflare Workers** (đang dùng):
+**Cloudflare Workers** (current):
 ```powershell
 cd server-worker; npm install; npx wrangler login; npx wrangler deploy
 ```
 
-**Tự host** (VPS, máy trong LAN):
+**Self-hosted** (VPS, LAN):
 ```bash
-uniview-server 8080                      # file tải ở trang Releases
+uniview-server 8080                      # binary from the Releases page
 docker build -t uniview-server ./server-rs && docker run -d --restart=always -p 8080:8080 uniview-server
 ```
-Rồi sửa `server.json` thành địa chỉ máy chủ mới (`wss://...`) để mọi app tự chuyển sang.
+Then point `server.json` at the new address (`wss://...`) and every app switches over automatically.
 
-## Lưu ý theo hệ điều hành
+The protocol (WebSocket, JSON): `register` → `registered {id}`; `connect {to, password}` → `connect-request`;
+`connect-response {to, ok}` pairs the two peers; `signal {to, data}` is relayed only between paired peers; `bye`.
 
-- **macOS**: cấp quyền *Screen Recording* và *Accessibility* cho Uniview trong System Settings › Privacy & Security. App chưa ký số: lần đầu mở bằng chuột phải › Open.
-- **Windows**: không điều khiển được cửa sổ chạy quyền Admin nếu Uniview không chạy bằng quyền Admin. SmartScreen có thể cảnh báo vì file chưa ký số.
-- **Linux**: để bị điều khiển, dùng phiên **"Ubuntu on Xorg"** (Wayland chặn giả lập chuột/phím).
+## Platform notes
 
-## Nên làm tiếp
+- **macOS**: grant *Screen Recording* and *Accessibility* to Uniview in System Settings › Privacy & Security. The app is not notarized yet: open it the first time with right-click › Open.
+- **Windows**: windows running as Administrator can't be controlled unless Uniview also runs as Administrator.
+- **Linux**: to be controlled, log in with the **"Ubuntu on Xorg"** session (Wayland blocks input injection).
 
-- TURN server cho mạng chặn chặt (hiện chỉ dùng STUN)
-- Hộp thoại "Cho phép / Từ chối" khi có người kết nối
-- Truyền file, chat, âm thanh
-- Chọn màn hình khi có nhiều màn hình
-- Truy cập không cần người ngồi máy (mật khẩu cố định, chạy nền khi khởi động)
+## Roadmap
 
-## Giấy phép
+- TURN server for restrictive networks (only STUN for now)
+- "Allow / Deny" prompt when someone connects
+- File transfer, chat, audio
+- Multi-monitor selection
+- Unattended access (fixed password, start on boot)
+- English UI
+
+## License
 
 [MIT](LICENSE).
 
----
-
-## English summary
-
-Uniview is a free, open-source (MIT) remote desktop application for Windows, macOS and Linux, written in Rust.
-Each computer gets a 9-digit ID and a random password; a helper who knows both can view the screen and, if the
-user allows it, control the mouse and keyboard. A banner with a **Disconnect** button is always shown on the
-controlled computer. Screen and input travel peer-to-peer over WebRTC (DTLS-encrypted); the signaling server only
-pairs the two computers.
-
-### Code signing policy
+## Code signing policy
 
 Windows releases are signed. Free code signing provided by [SignPath.io](https://signpath.io), certificate by
 [SignPath Foundation](https://signpath.org).
@@ -108,7 +115,7 @@ Windows releases are signed. Free code signing provided by [SignPath.io](https:/
 - Every release is built from this repository by GitHub Actions ([native.yml](.github/workflows/native.yml)) and each
   signing request is approved manually by an approver. Only binaries built from this project's own source code are signed.
 
-### Privacy policy
+## Privacy policy
 
 Uniview does not collect telemetry and has no user accounts. It connects to other networked systems only as needed
 to work:

@@ -1,11 +1,11 @@
-﻿# Bật máy chủ Uniview trên máy này và đưa ra Internet bằng Cloudflare Quick Tunnel.
-# Chạy:  powershell -ExecutionPolicy Bypass -File .\start-server.ps1
-# Mỗi lần chạy, Quick Tunnel sinh địa chỉ MỚI. Script sẽ:
-#   - ghi vào server.json và đẩy lên GitHub (nếu đã có repo) để các bản app đã cài tự cập nhật.
+﻿# Start the Uniview server on this machine and expose it to the Internet via a Cloudflare Quick Tunnel.
+# Run:    powershell -ExecutionPolicy Bypass -File .\start-server.ps1
+# Each run, Quick Tunnel generates a NEW address. The script will:
+#   - write it to server.json and push it to GitHub (if a repo exists) so installed apps update automatically.
 #
-# LƯU Ý: máy chủ chính hiện chạy trên Cloudflare Workers (thư mục server-worker, deploy bằng
-# "npx wrangler deploy"). Chạy script này sẽ chuyển TẤT CẢ app sang máy này. Muốn quay lại Workers:
-# sửa server.json thành wss://uniview.uniview-worker.workers.dev rồi đẩy lên GitHub.
+# NOTE: the main server currently runs on Cloudflare Workers (folder server-worker, deployed with
+# "npx wrangler deploy"). Running this script switches ALL apps to this machine. To go back to Workers:
+# set server.json to wss://uniview.uniview-worker.workers.dev and push it to GitHub.
 
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
@@ -17,28 +17,28 @@ function Test-PortBusy($p) {
 }
 
 if (Test-PortBusy $port) {
-  Write-Host "Cổng $port đang bị chương trình khác dùng. Hãy tắt nó (hoặc đổi `$port trong script) rồi chạy lại." -ForegroundColor Red
+  Write-Host "Port $port is in use by another program. Close it (or change `$port in the script) and run again." -ForegroundColor Red
   exit 1
 }
 
 $env:PORT = "$port"
-# Server Rust: tools\uniview-server.exe (tải từ trang Releases) hoặc tự build trong server-rs
+# Rust server: tools\uniview-server.exe (download from the Releases page) or build it yourself in server-rs
 $rustServer = @("$root\tools\uniview-server.exe", "$root\server-rs\target\release\uniview-server.exe") |
   Where-Object { Test-Path $_ } | Select-Object -First 1
 if (-not $rustServer) {
-  Write-Host "Chưa có uniview-server.exe. Tải từ trang Releases về thư mục tools, hoặc chạy: cd server-rs; cargo build --release" -ForegroundColor Red
+  Write-Host "uniview-server.exe not found. Download it from the Releases page into the tools folder, or run: cd server-rs; cargo build --release" -ForegroundColor Red
   exit 1
 }
-Write-Host "Khởi động signaling server (Rust) ở cổng $port..."
+Write-Host "Starting signaling server (Rust) on port $port..."
 $server = Start-Process $rustServer -ArgumentList "$port" -PassThru -WindowStyle Minimized
 for ($i = 0; $i -lt 20 -and -not (Test-PortBusy $port); $i++) { Start-Sleep -Milliseconds 300 }
 if (-not (Test-PortBusy $port) -or $server.HasExited) {
-  Write-Host "Signaling server không khởi động được." -ForegroundColor Red
+  Write-Host "Signaling server failed to start." -ForegroundColor Red
   exit 1
 }
 
 $log = Join-Path $env:TEMP ("uniview-tunnel-" + (Get-Date -Format 'yyyyMMdd-HHmmss') + ".log")
-Write-Host "Mở Cloudflare Tunnel..."
+Write-Host "Opening Cloudflare Tunnel..."
 $tunnel = Start-Process "$root\tools\cloudflared.exe" `
   -ArgumentList "tunnel --no-autoupdate --protocol http2 --url http://localhost:$port --logfile `"$log`"" `
   -PassThru -WindowStyle Minimized
@@ -52,13 +52,13 @@ for ($i = 0; $i -lt 60 -and -not $url; $i++) {
   }
 }
 if (-not $url) {
-  Write-Host "Không lấy được địa chỉ tunnel, xem log: $log" -ForegroundColor Red
+  Write-Host "Could not get the tunnel address, see log: $log" -ForegroundColor Red
   Stop-Process -Id $tunnel.Id, $server.Id -ErrorAction SilentlyContinue
   exit 1
 }
 $wss = $url -replace '^https://', 'wss://'
 
-# server.json (các bản app đã cài đọc file này trên GitHub)
+# server.json (installed apps read this file from GitHub)
 $updated = (Get-Date).ToString('s')
 [IO.File]::WriteAllText("$root\server.json", "{`n  `"server`": `"$wss`",`n  `"updated`": `"$updated`"`n}`n", $utf8)
 
@@ -67,17 +67,17 @@ try {
   $remote = git remote get-url origin 2>$null
   if ($remote) {
     git add server.json | Out-Null
-    git commit -m "Cập nhật địa chỉ máy chủ" --quiet 2>$null | Out-Null
+    git commit -m "Update server address" --quiet 2>$null | Out-Null
     git push --quiet origin HEAD 2>$null
-    if ($LASTEXITCODE -eq 0) { Write-Host "Đã đẩy server.json lên GitHub." -ForegroundColor Green }
-    else { Write-Host "Chưa đẩy được server.json lên GitHub (kiểm tra đăng nhập git)." -ForegroundColor Yellow }
+    if ($LASTEXITCODE -eq 0) { Write-Host "Pushed server.json to GitHub." -ForegroundColor Green }
+    else { Write-Host "Could not push server.json to GitHub (check your git login)." -ForegroundColor Yellow }
   } else {
-    Write-Host "Chưa có repo GitHub (git remote origin) nên chưa đẩy server.json." -ForegroundColor Yellow
+    Write-Host "No GitHub repo (git remote origin), so server.json was not pushed." -ForegroundColor Yellow
   }
 } finally { Pop-Location }
 
 Write-Host ""
-Write-Host "Máy chủ đã online: $wss" -ForegroundColor Green
-Write-Host "Giữ cửa sổ này mở. Nhấn Enter để TẮT máy chủ và tunnel."
+Write-Host "Server is online: $wss" -ForegroundColor Green
+Write-Host "Keep this window open. Press Enter to STOP the server and the tunnel."
 Read-Host | Out-Null
 Stop-Process -Id $tunnel.Id, $server.Id -ErrorAction SilentlyContinue

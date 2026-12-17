@@ -11,7 +11,7 @@
   <key>CFBundleVersion</key><string>0.2.2</string>
   <key>LSMinimumSystemVersion</key><string>11.0</string>
   <key>NSHighResolutionCapable</key><true/>
-  <key>NSScreenCaptureUsageDescription</key><string>Uniview cần ghi màn hình để chia sẻ cho người hỗ trợ.</string>
-  <key>NSAppleEventsUsageDescription</key><string>Uniview cần điều khiển chuột và bàn phím theo yêu cầu của người hỗ trợ.</string>
+  <key>NSScreenCaptureUsageDescription</key><string>Uniview needs screen recording to share your screen with your supporter.</string>
+  <key>NSAppleEventsUsageDescription</key><string>Uniview needs to control the mouse and keyboard at your supporter's request.</string>
 </dict>
 </plist>

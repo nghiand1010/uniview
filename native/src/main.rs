@@ -1,5 +1,5 @@
 #![cfg_attr(all(not(debug_assertions), target_os = "windows"), windows_subsystem = "windows")]
-//! Uniview – điều khiển máy tính từ xa (bản Rust).
+//! Uniview – free remote desktop control (Rust version).
 
 mod clipboard;
 mod config;
@@ -51,7 +51,7 @@ fn format_id(id: &str) -> String {
         .join(" ")
 }
 
-/// Thêm font hệ thống làm dự phòng để hiển thị tiếng Việt đầy đủ.
+/// Add system fonts as fallbacks to fully render Vietnamese text.
 fn setup_fonts(ctx: &egui::Context) {
     let candidates = [
         "C:\\Windows\\Fonts\\segoeui.ttf",
@@ -97,7 +97,7 @@ struct App {
     last_mods: Modifiers,
     last_pointer: Option<(f32, f32)>,
     show_settings: bool,
-    /// Kiểm thử: UNIVIEW_CONNECT=ID:MATKHAU tự kết nối khi sẵn sàng
+    /// Testing: UNIVIEW_CONNECT=ID:PASSWORD auto-connects once ready
     auto_connect: Option<(String, String)>,
     server_override: String,
 }
@@ -108,7 +108,7 @@ impl App {
         let mut visuals = egui::Visuals::dark();
         visuals.panel_fill = BG;
         visuals.window_fill = CARD;
-        // Luôn dùng giao diện tối (không theo chế độ sáng/tối của hệ điều hành)
+        // Always use the dark theme (ignore the OS light/dark mode)
         cc.egui_ctx.set_theme(egui::Theme::Dark);
         cc.egui_ctx.set_visuals_of(egui::Theme::Dark, visuals);
         cc.egui_ctx.all_styles_mut(|s| {
@@ -248,7 +248,7 @@ impl App {
         let _ = self.cmd.send(UiCmd::Connect { id, password: self.partner_pass.trim().to_string() });
     }
 
-    // ---------------- Màn hình chính ----------------
+    // ---------------- Main screen ----------------
     fn ui_home(&mut self, root: &mut egui::Ui) {
         egui::Panel::bottom("status").frame(egui::Frame::new().fill(Color32::from_rgb(19, 22, 28)).inner_margin(8.0)).show(root, |ui| {
             ui.horizontal(|ui| {
@@ -333,7 +333,7 @@ impl App {
         });
     }
 
-    // ---------------- Màn hình xem / điều khiển ----------------
+    // ---------------- View / control screen ----------------
     fn ui_viewer(&mut self, root: &mut egui::Ui) {
         let ctx = &root.ctx().clone();
         let (peer, state) = match &self.mode {
@@ -372,7 +372,7 @@ impl App {
                 let r = ui.allocate_rect(avail, egui::Sense::click_and_drag());
                 (avail, r)
             };
-            // Giữ tiêu điểm bàn phím trong vùng video (Tab, mũi tên, Esc gửi sang máy kia)
+            // Keep keyboard focus in the video area (Tab, arrows, Esc are sent to the other machine)
             resp.request_focus();
             ui.memory_mut(|m| {
                 m.set_focus_lock_filter(resp.id, egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true });
@@ -386,7 +386,7 @@ impl App {
             let size = self.video_size * scale;
             let rect = egui::Rect::from_center_size(avail.center(), size);
             ui.painter().image(tex.id(), rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
-            // Bật bộ gõ của hệ điều hành (gõ tiếng Việt bằng Unikey/ibus/fcitx) khi đang điều khiển
+            // Enable the OS input method (Vietnamese typing via Unikey/ibus/fcitx) while controlling
             if resp.has_focus() {
                 let cursor = ctx.input(|i| i.pointer.hover_pos()).filter(|p| rect.contains(*p)).unwrap_or(rect.center());
                 ctx.output_mut(|o| {
@@ -416,7 +416,7 @@ impl App {
         };
         let (events, mods, hover) = ctx.input(|i| (i.events.clone(), i.modifiers, i.pointer.hover_pos()));
 
-        // Phím bổ trợ: gửi nhấn/nhả khi trạng thái thay đổi
+        // Modifier keys: send press/release when their state changes
         let prev = self.last_mods;
         for (now, before, name) in [
             (mods.ctrl, prev.ctrl, "Ctrl"),
@@ -463,7 +463,7 @@ impl App {
                         self.send_input(Input::Text { s });
                     }
                 }
-                // Bộ gõ (IME): chữ đã ghép xong, ví dụ "việt" từ ibus-unikey
+                // Input method (IME): committed text, e.g. "việt" from ibus-unikey
                 egui::Event::Ime(egui::ImeEvent::Commit(s)) => {
                     if !s.is_empty() {
                         self.send_input(Input::Text { s });
@@ -476,14 +476,14 @@ impl App {
                 }
                 egui::Event::Copy => self.tap("c"),
                 egui::Event::Cut => self.tap("x"),
-                // Dán: gửi clipboard (chữ hoặc ảnh) sang máy kia rồi mới bấm Ctrl+V ở đó
+                // Paste: send the clipboard (text or image) to the other machine, then press Ctrl+V there
                 egui::Event::Paste(_) | egui::Event::PasteImage(_) => {
                     let _ = self.cmd.send(UiCmd::Paste);
                 }
                 egui::Event::Key { key, pressed, .. } => {
                     let name = key.name();
                     let printable = name.chars().count() == 1 || key == Key::Space;
-                    // Ký tự thường đã được gửi qua Event::Text; chỉ gửi phím khi có Ctrl/Alt/Cmd
+                    // Regular characters were already sent via Event::Text; only send keys with Ctrl/Alt/Cmd
                     if printable && !combo {
                         continue;
                     }

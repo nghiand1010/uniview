@@ -1,4 +1,4 @@
-//! Chụp màn hình + nén H.264 (host) và giải nén (viewer).
+//! Screen capture + H.264 encoding (host) and decoding (viewer).
 
 use crate::proto;
 use bytes::Bytes;
@@ -19,11 +19,11 @@ const MAX_BUFFERED: usize = 1_500_000;
 fn primary_monitor() -> anyhow::Result<xcap::Monitor> {
     let monitors = xcap::Monitor::all()?;
     let primary = monitors.iter().position(|m| m.is_primary().unwrap_or(false)).unwrap_or(0);
-    monitors.into_iter().nth(primary).ok_or_else(|| anyhow::anyhow!("không tìm thấy màn hình"))
+    monitors.into_iter().nth(primary).ok_or_else(|| anyhow::anyhow!("no monitor found"))
 }
 
-/// RGBA -> I420 (BT.601), đồng thời đưa về kích thước chẵn và thu nhỏ 1/2 nếu màn hình quá rộng (2K/4K).
-/// Tự viết bằng số nguyên vì bộ chuyển đổi chung của openh264 chậm (~70ms/khung).
+/// RGBA -> I420 (BT.601), also rounds to even dimensions and downscales by 1/2 if the screen is very wide (2K/4K).
+/// Hand-written with integer math because openh264's generic converter is slow (~70ms/frame).
 fn rgba_to_i420(sw: u32, sh: u32, src: &[u8]) -> (u32, u32, Vec<u8>) {
     let step = if sw > MAX_WIDTH { 2usize } else { 1 };
     let (sw, sh) = (sw as usize, sh as usize);
@@ -62,7 +62,7 @@ fn rgba_to_i420(sw: u32, sh: u32, src: &[u8]) -> (u32, u32, Vec<u8>) {
     (w as u32, h as u32, out)
 }
 
-/// Nguồn hình: quay liên tục (Windows/macOS) hoặc chụp từng ảnh (Linux / dự phòng).
+/// Frame source: continuous capture (Windows/macOS) or one screenshot at a time (Linux / fallback).
 enum Source {
     Stream { _rec: xcap::VideoRecorder, rx: xcap::FrameReceiver },
     Shot(xcap::Monitor),
@@ -71,14 +71,14 @@ enum Source {
 impl Source {
     fn open() -> anyhow::Result<Self> {
         let monitor = primary_monitor()?;
-        // Linux: xcap chưa có quay liên tục -> chụp từng ảnh
+        // Linux: xcap has no continuous capture yet -> take individual screenshots
         #[cfg(any(target_os = "windows", target_os = "macos"))]
         {
             let opts = xcap::VideoRecorderOptions::default().fps(FPS);
             match monitor.video_recorder_with_options(opts) {
                 Ok((rec, rx)) => match rec.start() {
                     Ok(()) => return Ok(Source::Stream { _rec: rec, rx }),
-                    Err(e) => log::warn!("không bật được quay màn hình liên tục: {e}"),
+                    Err(e) => log::warn!("failed to start continuous screen capture: {e}"),
                 },
                 Err(e) => log::warn!("video_recorder: {e}"),
             }
@@ -86,13 +86,13 @@ impl Source {
         Ok(Source::Shot(monitor))
     }
 
-    /// Khung hình mới (rộng, cao, RGBA). None = màn hình không đổi / chưa có khung mới.
+    /// New frame (width, height, RGBA). None = screen unchanged / no new frame yet.
     fn next(&mut self) -> Option<(u32, u32, Vec<u8>)> {
         match self {
             Source::Stream { rx, .. } => {
                 let mut frame = rx.recv_timeout(Duration::from_millis(200)).ok()?;
                 while let Ok(f) = rx.try_recv() {
-                    frame = f; // chỉ lấy khung mới nhất
+                    frame = f; // keep only the newest frame
                 }
                 (!frame.raw.is_empty()).then_some((frame.width, frame.height, frame.raw))
             }
@@ -118,12 +118,12 @@ fn new_encoder() -> anyhow::Result<Encoder> {
     Ok(Encoder::with_api_config(OpenH264API::from_source(), cfg)?)
 }
 
-/// Vòng lặp phía host: chụp -> nén -> gửi, cho đến khi `stop`.
+/// Host-side loop: capture -> encode -> send, until `stop`.
 pub fn stream_screen(dc: Arc<RTCDataChannel>, rt: Handle, stop: Arc<AtomicBool>, keyframe: Arc<AtomicBool>) {
     let mut source = match Source::open() {
         Ok(s) => s,
         Err(e) => {
-            log::error!("không mở được màn hình: {e}");
+            log::error!("failed to open screen: {e}");
             return;
         }
     };
@@ -134,7 +134,7 @@ pub fn stream_screen(dc: Arc<RTCDataChannel>, rt: Handle, stop: Arc<AtomicBool>,
 
     while !stop.load(Ordering::Relaxed) {
         let t0 = Instant::now();
-        // Mạng chậm: bỏ qua lượt này thay vì dồn hàng đợi (giảm trễ)
+        // Slow network: skip this round instead of queueing up (lower latency)
         if rt.block_on(dc.buffered_amount()) > MAX_BUFFERED {
             std::thread::sleep(Duration::from_millis(15));
             continue;
@@ -146,7 +146,7 @@ pub fn stream_screen(dc: Arc<RTCDataChannel>, rt: Handle, stop: Arc<AtomicBool>,
                 last = Some(p.clone());
                 p
             }
-            // Màn hình đứng yên: chỉ gửi lại khi viewer xin keyframe
+            // Screen is static: only resend when the viewer requests a keyframe
             None => match (&last, want_key) {
                 (Some(l), true) => l.clone(),
                 _ => {
@@ -188,7 +188,7 @@ pub fn stream_screen(dc: Arc<RTCDataChannel>, rt: Handle, stop: Arc<AtomicBool>,
         }
         for chunk in proto::chunk_frame(&data) {
             if rt.block_on(dc.send(&Bytes::from(chunk))).is_err() {
-                return; // kênh đã đóng
+                return; // channel closed
             }
         }
         sent += 1;
@@ -207,14 +207,14 @@ pub fn stream_screen(dc: Arc<RTCDataChannel>, rt: Handle, stop: Arc<AtomicBool>,
     }
 }
 
-/// Khung hình đã giải nén, sẵn sàng hiển thị.
+/// Decoded frame, ready to display.
 pub struct Frame {
     pub width: usize,
     pub height: usize,
     pub rgba: Vec<u8>,
 }
 
-/// Bộ giải nén phía viewer. `on_frame` nhận ảnh mới; `on_error` để xin keyframe.
+/// Viewer-side decoder. `on_frame` receives new images; `on_error` is used to request a keyframe.
 pub fn spawn_decoder(
     on_frame: impl Fn(Frame) + Send + 'static,
     on_error: impl Fn() + Send + 'static,
@@ -232,7 +232,7 @@ pub fn spawn_decoder(
             };
             let mut last_err = Instant::now() - Duration::from_secs(10);
             while let Ok(first) = rx.recv() {
-                // Nếu bị dồn nhiều khung: giải nén tất cả (H.264 cần đủ chuỗi) nhưng chỉ hiển thị khung cuối
+                // If several frames piled up: decode all of them (H.264 needs the full sequence) but only display the last
                 let mut pending = vec![first];
                 while let Ok(f) = rx.try_recv() {
                     pending.push(f);

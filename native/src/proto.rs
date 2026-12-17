@@ -1,22 +1,22 @@
-//! Giao thức giữa 2 máy qua WebRTC DataChannel.
-//! - Kênh "video": các khung hình H.264 (Annex B) được cắt thành nhiều mảnh.
-//! - Kênh "input": sự kiện chuột/bàn phím dạng JSON (viewer -> host).
+//! Protocol between the two machines over WebRTC DataChannels.
+//! - "video" channel: H.264 frames (Annex B) split into chunks.
+//! - "input" channel: mouse/keyboard events as JSON (viewer -> host).
 
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(tag = "t", rename_all = "lowercase")]
 pub enum Input {
-    /// Toạ độ chuẩn hoá 0..1 trên màn hình host
+    /// Normalized 0..1 coordinates on the host screen
     Move { x: f32, y: f32 },
-    /// b: 0 trái, 1 phải, 2 giữa
+    /// b: 0 left, 1 right, 2 middle
     Button { b: u8, down: bool, x: f32, y: f32 },
     Wheel { dx: f32, dy: f32 },
-    /// Phím đặc biệt / tổ hợp phím (tên theo egui::Key, hoặc "Ctrl", "Shift", "Alt", "Meta")
+    /// Special key / key combination (name per egui::Key, or "Ctrl", "Shift", "Alt", "Meta")
     Key { k: String, down: bool },
-    /// Chuỗi ký tự đã gõ (hỗ trợ tiếng Việt / unicode)
+    /// Typed text (supports Vietnamese / Unicode)
     Text { s: String },
-    /// Viewer yêu cầu host gửi lại khung hình đầy đủ (I-frame)
+    /// Viewer asks the host to resend a full frame (I-frame)
     Keyframe,
 }
 
@@ -24,7 +24,7 @@ pub const CHUNK: usize = 16 * 1024;
 const START: u8 = 0xF0;
 const CONT: u8 = 0xF1;
 
-/// Cắt 1 khung hình đã nén thành các mảnh nhỏ để gửi qua DataChannel.
+/// Split one encoded frame into small chunks for sending over a DataChannel.
 pub fn chunk_frame(frame: &[u8]) -> Vec<Vec<u8>> {
     let mut out = Vec::with_capacity(frame.len() / CHUNK + 1);
     let mut first = Vec::with_capacity(CHUNK + 5);
@@ -45,7 +45,7 @@ pub fn chunk_frame(frame: &[u8]) -> Vec<Vec<u8>> {
     out
 }
 
-/// Ghép các mảnh lại thành khung hình (kênh có thứ tự + tin cậy nên chỉ cần nối tiếp).
+/// Reassemble chunks into a frame (the channel is ordered + reliable, so simple concatenation suffices).
 #[derive(Default)]
 pub struct Reassembler {
     buf: Vec<u8>,

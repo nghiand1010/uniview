@@ -1,4 +1,4 @@
-// Chẩn đoán chụp màn hình: cargo run --example cap
+// Screen capture diagnostics: cargo run --example cap
 fn main() {
     let monitors = xcap::Monitor::all().expect("Monitor::all");
     for m in &monitors {

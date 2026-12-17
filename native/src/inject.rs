@@ -1,5 +1,5 @@
-//! Giả lập chuột/bàn phím trên máy được điều khiển (enigo).
-//! Chạy trong 1 luồng riêng; khi kênh bị đóng thì nhả hết phím/nút đang giữ.
+//! Mouse/keyboard emulation on the controlled machine (enigo).
+//! Runs on its own thread; when the channel closes, releases all held keys/buttons.
 
 use crate::proto::Input;
 use enigo::{Axis, Button, Coordinate, Direction, Enigo, Key, Keyboard, Mouse, Settings};
@@ -14,7 +14,7 @@ pub fn spawn() -> Sender<Input> {
             let mut enigo = match Enigo::new(&Settings::default()) {
                 Ok(e) => e,
                 Err(e) => {
-                    log::error!("Không khởi tạo được enigo: {e:?}");
+                    log::error!("failed to initialize enigo: {e:?}");
                     return;
                 }
             };
@@ -25,7 +25,7 @@ pub fn spawn() -> Sender<Input> {
                     log::warn!("inject {ev:?}: {e:?}");
                 }
             }
-            // Ngắt kết nối: nhả mọi thứ để không bị "kẹt phím"
+            // Disconnected: release everything to avoid "stuck keys"
             for k in held_keys.drain() {
                 if let Some(key) = map_key(&k) {
                     let _ = enigo.key(key, Direction::Release);
@@ -77,7 +77,7 @@ fn apply(
             enigo.button(map_button(*b), dir)?;
         }
         Input::Wheel { dx, dy } => {
-            // egui: dy > 0 là cuộn lên; enigo: số dương là cuộn xuống
+            // egui: dy > 0 scrolls up; enigo: positive scrolls down
             let sy = (dy / 50.0).round() as i32;
             let sx = (dx / 50.0).round() as i32;
             if sy != 0 {
@@ -108,7 +108,7 @@ fn apply(
     Ok(())
 }
 
-/// Tên phím (theo egui::Key::name / modifier) -> enigo::Key
+/// Key name (per egui::Key::name / modifier) -> enigo::Key
 fn map_key(name: &str) -> Option<Key> {
     let k = match name {
         "Ctrl" => Key::Control,

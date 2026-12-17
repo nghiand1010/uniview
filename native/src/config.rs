@@ -1,8 +1,8 @@
-//! Cấu hình: ID máy (lưu lại giữa các lần mở), địa chỉ signaling server.
+//! Configuration: machine ID (persisted across launches), signaling server address.
 
 use std::path::PathBuf;
 
-/// File trên GitHub chứa địa chỉ máy chủ hiện tại (start-server.ps1 tự cập nhật).
+/// File on GitHub holding the current server address (updated automatically by start-server.ps1).
 pub const SERVER_LIST_URL: &str = "https://raw.githubusercontent.com/nghiand1010/uniview/main/server.json";
 pub const FALLBACK_SERVER: &str = "wss://uniview.uniview-worker.workers.dev";
 
@@ -40,7 +40,7 @@ pub fn save_id(id: &str) {
     write("id", id);
 }
 
-/// Máy chủ do người dùng tự nhập (ghi đè), rỗng = tự động.
+/// Server entered manually by the user (override); empty = automatic.
 pub fn load_server_override() -> String {
     std::env::var("UNIVIEW_SERVER").ok().or_else(|| read("server")).unwrap_or_default()
 }
@@ -49,7 +49,7 @@ pub fn save_server_override(url: &str) {
     write("server", url.trim());
 }
 
-/// Lấy địa chỉ máy chủ: ưu tiên ghi đè, sau đó server.json trên GitHub, cuối cùng là mặc định.
+/// Resolve the server address: override first, then server.json on GitHub, finally the default.
 pub fn resolve_server() -> String {
     let o = load_server_override();
     if !o.is_empty() {

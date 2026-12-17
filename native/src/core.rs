@@ -1,4 +1,4 @@
-//! Lõi mạng: kết nối signaling server, xử lý yêu cầu kết nối, dựng phiên WebRTC.
+//! Network core: signaling server connection, connect-request handling, WebRTC session setup.
 
 use crate::proto::{Input, Reassembler};
 use crate::{clipboard, config, inject, video};
@@ -23,17 +23,17 @@ use webrtc::peer_connection::peer_connection_state::RTCPeerConnectionState;
 use webrtc::peer_connection::sdp::session_description::RTCSessionDescription;
 use webrtc::peer_connection::RTCPeerConnection;
 
-/// Lệnh từ giao diện xuống lõi
+/// Commands from the UI to the core
 pub enum UiCmd {
     Connect { id: String, password: String },
     Disconnect,
     Input(Input),
-    /// Ctrl+V trên máy điều khiển: gửi clipboard mới nhất rồi dán ở máy kia
+    /// Ctrl+V on the controlling machine: send the latest clipboard, then paste on the other machine
     Paste,
     Reconnect,
 }
 
-/// Sự kiện từ lõi lên giao diện
+/// Events from the core to the UI
 pub enum CoreEvent {
     Server { text: String, ok: bool },
     Registered(String),
@@ -44,7 +44,7 @@ pub enum CoreEvent {
     SessionEnded(Option<String>),
 }
 
-/// Dữ liệu dùng chung giữa giao diện và lõi
+/// State shared between the UI and the core
 pub struct Shared {
     pub password: Mutex<String>,
     pub allow_control: AtomicBool,
@@ -245,7 +245,7 @@ impl Core {
         let keyframe = Arc::new(AtomicBool::new(true));
         self.watch_state(&pc, peer.clone(), Role::Host);
 
-        // Kênh nhận thao tác từ viewer
+        // Channel receiving input events from the viewer
         let input_dc = pc.create_data_channel("input", Some(ordered())).await?;
         let injector = Arc::new(Mutex::new(inject::spawn()));
         {
@@ -266,7 +266,7 @@ impl Core {
             }));
         }
 
-        // Kênh đồng bộ clipboard (chỉ khi cho phép điều khiển)
+        // Clipboard sync channel (only when control is allowed)
         let clip_dc = pc.create_data_channel("clip", Some(ordered())).await?;
         let clip = {
             let shared = self.shared.clone();
@@ -287,7 +287,7 @@ impl Core {
             )
         };
 
-        // Kênh gửi hình
+        // Video channel
         let video_dc = pc.create_data_channel("video", Some(ordered())).await?;
         {
             let dc = video_dc.clone();
@@ -403,7 +403,7 @@ impl Core {
                 if let Some(c) = s.clip.lock().unwrap().as_ref() {
                     return c.paste();
                 }
-                // Máy kia là bản cũ chưa có kênh clipboard: chỉ bấm Ctrl+V
+                // The other machine runs an old version without a clipboard channel: just press Ctrl+V
                 for (k, down) in [("v", true), ("v", false)] {
                     let _ = self.cmd_tx.send(UiCmd::Input(Input::Key { k: k.into(), down }));
                 }
@@ -448,7 +448,7 @@ async fn new_peer() -> anyhow::Result<Arc<RTCPeerConnection>> {
     Ok(Arc::new(api.new_peer_connection(cfg).await?))
 }
 
-/// Đặt local description và chờ thu thập xong ICE candidate (không cần trickle ICE).
+/// Set the local description and wait for ICE candidate gathering to finish (no trickle ICE needed).
 async fn gather(pc: &Arc<RTCPeerConnection>, desc: RTCSessionDescription) -> anyhow::Result<RTCSessionDescription> {
     let mut done = pc.gathering_complete_promise().await;
     pc.set_local_description(desc).await?;
@@ -456,7 +456,7 @@ async fn gather(pc: &Arc<RTCPeerConnection>, desc: RTCSessionDescription) -> any
     pc.local_description().await.ok_or_else(|| anyhow::anyhow!("không có local description"))
 }
 
-/// Vòng lặp chính của lõi, chạy suốt đời ứng dụng.
+/// Main loop of the core, runs for the lifetime of the app.
 pub async fn run(
     shared: Arc<Shared>,
     cmd_tx: UnboundedSender<UiCmd>,

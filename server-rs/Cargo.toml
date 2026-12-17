@@ -2,7 +2,7 @@
 name = "uniview-server"
 version = "0.2.0"
 edition = "2021"
-description = "Signaling server cho Uniview"
+description = "Signaling server for Uniview"
 license = "MIT"
 
 [dependencies]

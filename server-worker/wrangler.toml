@@ -7,7 +7,7 @@ workers_dev = true
 name = "HUB"
 class_name = "Hub"
 
-# Gói Free chỉ dùng được Durable Object loại SQLite
+# The Free plan only supports SQLite-backed Durable Objects
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["Hub"]

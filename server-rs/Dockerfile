@@ -1,4 +1,4 @@
-# Signaling server Uniview (Rust) – image nhỏ gọn để chạy trên VPS
+# Uniview signaling server (Rust) - small image for running on a VPS
 FROM rust:1-slim AS build
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./

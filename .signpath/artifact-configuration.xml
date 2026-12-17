@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Artifact configuration cho SignPath (dán nội dung này vào dự án "uniview" trên SignPath, slug "initial").
-     Artifact là file zip GitHub tạo từ out/*.exe: ký Authenticode mọi file .exe bên trong. -->
+<!-- Artifact configuration for SignPath (paste this into the "uniview" project on SignPath, slug "initial").
+     The artifact is the zip GitHub creates from out/*.exe: Authenticode-sign every .exe inside it. -->
 <artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
   <zip-file>
     <pe-file path="Uniview-windows-x64.exe">

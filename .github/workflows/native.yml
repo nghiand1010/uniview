@@ -1,5 +1,5 @@
-# Build Uniview (bản Rust) cho Windows, macOS, Linux và đưa lên GitHub Releases.
-# Kích hoạt: đẩy tag dạng v0.2.0, hoặc bấm "Run workflow" trong tab Actions.
+# Build Uniview (Rust version) for Windows, macOS, Linux and publish to GitHub Releases.
+# Trigger: push a tag like v0.2.0, or click "Run workflow" in the Actions tab.
 name: Build native
 
 on:
@@ -9,7 +9,7 @@ on:
 
 permissions:
   contents: write
-  actions: read   # SignPath tải file chưa ký từ artifact của lần chạy này
+  actions: read   # SignPath downloads the unsigned files from this run's artifact
 
 jobs:
   build:
@@ -21,10 +21,10 @@ jobs:
             target: x86_64-pc-windows-msvc
           - os: macos-latest
             target: aarch64-apple-darwin
-          # Mac Intel: biên dịch chéo trên máy Mac chip M (máy macOS Intel của GitHub đã ngừng)
+          # Intel Mac: cross-compile on an Apple Silicon Mac (GitHub's Intel macOS runners are retired)
           - os: macos-latest
             target: x86_64-apple-darwin
-          # Ubuntu 24.04: cần PipeWire >= 1.0 cho chụp màn hình (bản .deb chạy trên Ubuntu 24.04 trở lên)
+          # Ubuntu 24.04: PipeWire >= 1.0 is required for screen capture (the .deb runs on Ubuntu 24.04 or later)
           - os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
     runs-on: ${{ matrix.os }}
@@ -43,7 +43,7 @@ jobs:
         with:
           workspaces: native
 
-      # NASM: để openh264 dùng mã SIMD (nhanh hơn ~4 lần)
+      # NASM: lets openh264 use SIMD code (~4x faster)
       - name: NASM (Windows)
         if: runner.os == 'Windows'
         uses: ilammy/setup-nasm@v1
@@ -52,7 +52,7 @@ jobs:
         if: runner.os == 'macOS'
         run: brew install nasm
 
-      - name: Thư viện hệ thống (Linux)
+      - name: System libraries (Linux)
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
@@ -72,24 +72,24 @@ jobs:
           EXT=$([ "${{ runner.os }}" = "Windows" ] && echo .exe || echo "")
           cp ../server-rs/target/${{ matrix.target }}/release/uniview-server$EXT ../out/uniview-server-${{ matrix.target }}$EXT
 
-      - name: Đóng gói (Windows)
+      - name: Package (Windows)
         if: runner.os == 'Windows'
         run: |
           mkdir -p ../out
           cp target/${{ matrix.target }}/release/uniview.exe ../out/Uniview-windows-x64.exe
 
-      # ---- Ký số Windows bằng SignPath (chỉ chạy khi đã có secret SIGNPATH_API_TOKEN) ----
-      # Cần: secret SIGNPATH_API_TOKEN, biến (Variables) SIGNPATH_ORGANIZATION_ID.
-      # Dự án trên SignPath: slug "uniview", artifact configuration xem .signpath/artifact-configuration.xml
-      - name: Kiểm tra cấu hình SignPath
+      # ---- Windows code signing via SignPath (only runs when the SIGNPATH_API_TOKEN secret is set) ----
+      # Requires: secret SIGNPATH_API_TOKEN, variable (Variables) SIGNPATH_ORGANIZATION_ID.
+      # SignPath project: slug "uniview"; for the artifact configuration see .signpath/artifact-configuration.xml
+      - name: Check SignPath configuration
         id: signpath
         if: runner.os == 'Windows'
         env:
           TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
         run: |
-          if [ -n "$TOKEN" ]; then echo "enabled=true" >> $GITHUB_OUTPUT; else echo "Chưa cấu hình SignPath: bỏ qua ký số"; fi
+          if [ -n "$TOKEN" ]; then echo "enabled=true" >> $GITHUB_OUTPUT; else echo "SignPath not configured: skipping code signing"; fi
 
-      - name: Tải file chưa ký lên (cho SignPath)
+      - name: Upload unsigned files (for SignPath)
         id: unsigned
         if: steps.signpath.outputs.enabled == 'true'
         uses: actions/upload-artifact@v4
@@ -98,14 +98,14 @@ jobs:
           path: out/*.exe
           if-no-files-found: error
 
-      - name: Ký số qua SignPath
+      - name: Sign via SignPath
         if: steps.signpath.outputs.enabled == 'true'
         uses: signpath/github-action-submit-signing-request@v1
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
           organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
           project-slug: uniview
-          # Bản phát hành (tag) dùng chứng chỉ chính thức; chạy tay dùng chứng chỉ thử
+          # Releases (tags) use the official certificate; manual runs use the test certificate
           signing-policy-slug: ${{ startsWith(github.ref, 'refs/tags/') && 'release-signing' || 'test-signing' }}
           artifact-configuration-slug: initial
           github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
@@ -113,14 +113,14 @@ jobs:
           wait-for-completion-timeout-in-seconds: 3600
           output-artifact-directory: signed
 
-      - name: Thay bằng file đã ký
+      - name: Replace with signed files
         if: steps.signpath.outputs.enabled == 'true'
         working-directory: .
         run: |
           ls -la signed
           cp -f signed/*.exe out/
 
-      - name: Đóng gói (macOS .app + .dmg)
+      - name: Package (macOS .app + .dmg)
         if: runner.os == 'macOS'
         run: |
           ARCH=$([ "${{ matrix.target }}" = "aarch64-apple-darwin" ] && echo arm64 || echo x64)
@@ -131,7 +131,7 @@ jobs:
           codesign --force --deep --sign - $APP
           hdiutil create -volname Uniview -srcfolder build -ov -format UDZO ../out/Uniview-macos-$ARCH.dmg
 
-      - name: Đóng gói (Linux .deb + binary)
+      - name: Package (Linux .deb + binary)
         if: runner.os == 'Linux'
         run: |
           mkdir -p ../out
