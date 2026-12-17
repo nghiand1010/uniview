@@ -1,0 +1,7 @@
+{
+  "server": "wss://linda-leeds-keep-technology.trycloudflare.com",
+  "serverListUrl": "https://raw.githubusercontent.com/nghiand1010/uniview/main/server.json",
+  "turnUrl": "",
+  "turnUser": "",
+  "turnPass": ""
+}

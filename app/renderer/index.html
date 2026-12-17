@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self' blob: mediastream:; connect-src ws: wss:" />
+  <title>Uniview</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <!-- Màn hình chính -->
+  <main id="home">
+    <header class="brand">
+      <div class="logo">U</div>
+      <div>
+        <h1>Uniview</h1>
+        <p class="muted">Điều khiển máy tính từ xa · miễn phí · mã nguồn mở</p>
+      </div>
+    </header>
+
+    <section class="cards">
+      <div class="card">
+        <h2>Cho phép điều khiển</h2>
+        <p class="muted">Gửi ID và mật khẩu này cho người hỗ trợ bạn.</p>
+        <label>ID của bạn</label>
+        <div class="big" id="my-id">— — —</div>
+        <label>Mật khẩu</label>
+        <div class="row">
+          <div class="big mono" id="my-pass">······</div>
+          <button class="ghost" id="btn-new-pass" title="Tạo mật khẩu mới">↻</button>
+        </div>
+        <label class="check">
+          <input type="checkbox" id="allow-control" checked />
+          Cho phép điều khiển chuột và bàn phím (bỏ chọn = chỉ xem)
+        </label>
+        <p class="warn hidden" id="input-warn"></p>
+      </div>
+
+      <div class="card">
+        <h2>Điều khiển máy khác</h2>
+        <p class="muted">Nhập ID và mật khẩu của máy đối tác.</p>
+        <form id="connect-form" autocomplete="off">
+          <label for="partner-id">ID đối tác</label>
+          <input id="partner-id" inputmode="numeric" placeholder="123 456 789" required />
+          <label for="partner-pass">Mật khẩu</label>
+          <input id="partner-pass" type="password" placeholder="Mật khẩu" required />
+          <button type="submit" id="btn-connect" class="primary">Kết nối</button>
+        </form>
+        <p class="error" id="connect-error"></p>
+      </div>
+    </section>
+
+    <details class="settings">
+      <summary>Cài đặt máy chủ</summary>
+      <label for="server-url">Signaling server</label>
+      <input id="server-url" placeholder="ws://localhost:8080" />
+      <label for="turn-url">TURN server (tuỳ chọn, cần khi 2 máy không kết nối trực tiếp được)</label>
+      <input id="turn-url" placeholder="turn:turn.example.com:3478" />
+      <div class="row2">
+        <input id="turn-user" placeholder="TURN username" />
+        <input id="turn-pass" type="password" placeholder="TURN password" />
+      </div>
+      <button id="btn-save-settings" class="ghost">Lưu và kết nối lại</button>
+    </details>
+
+    <footer class="status">
+      <span class="dot" id="server-dot"></span>
+      <span id="server-status">Đang kết nối máy chủ…</span>
+    </footer>
+  </main>
+
+  <!-- Thanh báo khi đang bị điều khiển -->
+  <div id="host-banner" class="hidden">
+    <span>🔴 Máy của bạn đang được điều khiển bởi <b id="host-peer"></b></span>
+    <button id="btn-host-stop" class="danger">Ngắt kết nối</button>
+  </div>
+
+  <!-- Màn hình xem / điều khiển máy khác -->
+  <div id="viewer" class="hidden">
+    <div class="toolbar">
+      <span>Đang điều khiển <b id="viewer-peer"></b></span>
+      <span class="muted" id="viewer-status">Đang kết nối…</span>
+      <span class="spacer"></span>
+      <button id="btn-fullscreen" class="ghost">Toàn màn hình</button>
+      <button id="btn-viewer-stop" class="danger">Ngắt kết nối</button>
+    </div>
+    <div class="stage">
+      <video id="remote-video" autoplay playsinline muted tabindex="0"></video>
+    </div>
+  </div>
+
+  <script src="renderer.js"></script>
+</body>
+</html>
