@@ -9,6 +9,7 @@ on:
 
 permissions:
   contents: write
+  actions: read   # SignPath tải file chưa ký từ artifact của lần chạy này
 
 jobs:
   build:
@@ -76,6 +77,48 @@ jobs:
         run: |
           mkdir -p ../out
           cp target/${{ matrix.target }}/release/uniview.exe ../out/Uniview-windows-x64.exe
+
+      # ---- Ký số Windows bằng SignPath (chỉ chạy khi đã có secret SIGNPATH_API_TOKEN) ----
+      # Cần: secret SIGNPATH_API_TOKEN, biến (Variables) SIGNPATH_ORGANIZATION_ID.
+      # Dự án trên SignPath: slug "uniview", artifact configuration xem .signpath/artifact-configuration.xml
+      - name: Kiểm tra cấu hình SignPath
+        id: signpath
+        if: runner.os == 'Windows'
+        env:
+          TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+        run: |
+          if [ -n "$TOKEN" ]; then echo "enabled=true" >> $GITHUB_OUTPUT; else echo "Chưa cấu hình SignPath: bỏ qua ký số"; fi
+
+      - name: Tải file chưa ký lên (cho SignPath)
+        id: unsigned
+        if: steps.signpath.outputs.enabled == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-windows
+          path: out/*.exe
+          if-no-files-found: error
+
+      - name: Ký số qua SignPath
+        if: steps.signpath.outputs.enabled == 'true'
+        uses: signpath/github-action-submit-signing-request@v1
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: uniview
+          # Bản phát hành (tag) dùng chứng chỉ chính thức; chạy tay dùng chứng chỉ thử
+          signing-policy-slug: ${{ startsWith(github.ref, 'refs/tags/') && 'release-signing' || 'test-signing' }}
+          artifact-configuration-slug: initial
+          github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: signed
+
+      - name: Thay bằng file đã ký
+        if: steps.signpath.outputs.enabled == 'true'
+        working-directory: .
+        run: |
+          ls -la signed
+          cp -f signed/*.exe out/
 
       - name: Đóng gói (macOS .app + .dmg)
         if: runner.os == 'macOS'

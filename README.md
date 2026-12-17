@@ -83,3 +83,40 @@ Rồi sửa `server.json` thành địa chỉ máy chủ mới (`wss://...`) đ�
 - Truyền file, chat, âm thanh
 - Chọn màn hình khi có nhiều màn hình
 - Truy cập không cần người ngồi máy (mật khẩu cố định, chạy nền khi khởi động)
+
+## Giấy phép
+
+[MIT](LICENSE).
+
+---
+
+## English summary
+
+Uniview is a free, open-source (MIT) remote desktop application for Windows, macOS and Linux, written in Rust.
+Each computer gets a 9-digit ID and a random password; a helper who knows both can view the screen and, if the
+user allows it, control the mouse and keyboard. A banner with a **Disconnect** button is always shown on the
+controlled computer. Screen and input travel peer-to-peer over WebRTC (DTLS-encrypted); the signaling server only
+pairs the two computers.
+
+### Code signing policy
+
+Windows releases are signed. Free code signing provided by [SignPath.io](https://signpath.io), certificate by
+[SignPath Foundation](https://signpath.org).
+
+- Committers and reviewers: [repository members](https://github.com/nghiand1010/uniview/graphs/contributors)
+- Approvers: [@nghiand1010](https://github.com/nghiand1010) (repository owner)
+- Every release is built from this repository by GitHub Actions ([native.yml](.github/workflows/native.yml)) and each
+  signing request is approved manually by an approver. Only binaries built from this project's own source code are signed.
+
+### Privacy policy
+
+Uniview does not collect telemetry and has no user accounts. It connects to other networked systems only as needed
+to work:
+
+- At startup it downloads [server.json](server.json) from GitHub to find the signaling server, then keeps a
+  WebSocket connection to that server (currently Cloudflare Workers). The server sees the computer's ID, its IP
+  address, and connection requests (including the password typed by the person connecting, which is forwarded to
+  the target computer for checking). Nothing is stored.
+- Screen images, keyboard/mouse input and clipboard contents are exchanged **only** during a session that the user
+  accepted (by sharing their ID and password), directly between the two computers. Public STUN servers
+  (stun.l.google.com) are used to discover network addresses for this connection.
