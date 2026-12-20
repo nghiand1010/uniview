@@ -191,13 +191,15 @@ relay at least 64 characters of both. `server-worker/test/evil-server.mjs` is a 
 
 ## Code signing policy
 
-Windows releases are signed. Free code signing provided by [SignPath.io](https://signpath.io), certificate by
-[SignPath Foundation](https://signpath.org).
+Windows releases are **not signed yet**, so Windows SmartScreen may warn when you open the app for the first time. The plan
+is to use the free code signing of [SignPath.io](https://signpath.io), with a certificate by
+[SignPath Foundation](https://signpath.org), under these rules:
 
 - Committers and reviewers: [repository members](https://github.com/nghiand1010/uniview/graphs/contributors)
 - Approvers: [@nghiand1010](https://github.com/nghiand1010) (repository owner)
 - Every release is built from this repository by GitHub Actions ([native.yml](.github/workflows/native.yml)) and each
-  signing request is approved manually by an approver. Only binaries built from this project's own source code are signed.
+  signing request will be approved manually by an approver. Only binaries built from this project's own source code will be
+  signed.
 
 ## Privacy policy
 
@@ -209,7 +211,7 @@ to work:
   address, and connection requests (including the password typed by the person connecting if one of the two computers
   runs a version before 0.4). It stores, for each ID, a SHA-256 hash of the secret key that reserves the ID
   for its computer, and, for a short time, IP addresses for limiting the number of attempts.
-- Screen images, keyboard/mouse input and clipboard contents are exchanged **only** during a session that the user
+- Screen images, keyboard/mouse input, clipboard contents and files are exchanged **only** during a session that the user
   accepted (by sharing their ID and password and, unless they turned the question off, allowing the connection), directly between the two computers. Public STUN servers
   (stun.l.google.com) are used to discover network addresses for this connection.
 - If the signaling server offers a relay (Cloudflare TURN for the server above), both computers contact it when a session
