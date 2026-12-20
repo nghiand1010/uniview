@@ -53,11 +53,16 @@ fn spawn(name: &str, f: impl FnOnce() + Send + 'static) {
 
 // ---------------------------------------------------------------- host
 
+/// Through a relay server, whose traffic costs money: bits per second for the picture, and for files
+pub const RELAY_RATE: f64 = 8e6;
+
 /// Shared by the threads of the host side and the handlers of the viewer's messages
 pub struct HostStream {
     sender: Mutex<Sender>,
     wake: Condvar,
     reset: AtomicBool,
+    /// Through a relay server: use less of the network
+    relayed: Arc<AtomicBool>,
     /// The viewer prefers sharp video over many frames
     pub sharp: AtomicBool,
     /// Mouse position, in 1/65536 of the screen: what is near it gets sharp first
@@ -71,8 +76,9 @@ pub struct HostStream {
 }
 
 impl HostStream {
-    pub fn new() -> Arc<Self> {
+    pub fn new(relayed: Arc<AtomicBool>) -> Arc<Self> {
         Arc::new(Self {
+            relayed,
             sender: Mutex::new(Sender::new(micros())),
             wake: Condvar::new(),
             reset: AtomicBool::new(true),
@@ -122,11 +128,16 @@ impl HostStream {
     /// While the picture could use more of the network than it gets: how much files may take, in bits per second.
     pub fn share_for_files(&self) -> Option<f64> {
         let s = self.sender.lock().unwrap();
-        (s.backlog() > 0 && s.estimate.rate < 8e6).then(|| s.estimate.rate.max(1e6))
+        let share = (s.backlog() > 0 && s.estimate.rate < 8e6).then(|| s.estimate.rate.max(1e6));
+        if self.relayed.load(Ordering::Relaxed) { Some(share.unwrap_or(RELAY_RATE)) } else { share }
     }
 
     pub fn feedback(&self, data: &[u8]) {
-        if self.sender.lock().unwrap().feedback(data, micros()) {
+        let mut sender = self.sender.lock().unwrap();
+        sender.estimate.most = if self.relayed.load(Ordering::Relaxed) { RELAY_RATE } else { f64::MAX };
+        let reset = sender.feedback(data, micros());
+        drop(sender);
+        if reset {
             log::info!("viewer needs a new picture");
             self.reset.store(true, Ordering::Relaxed);
         }

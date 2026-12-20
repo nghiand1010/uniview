@@ -46,6 +46,10 @@ windows = { version = "0.62", features = [
   "Win32_System_Ole",
 ] }
 
+[dev-dependencies]
+turn = "0.9"
+webrtc-util = "0.10"
+
 [package.metadata.deb]
 maintainer = "nghiand1010 <10672343+nghiand1010@users.noreply.github.com>"
 section = "net"

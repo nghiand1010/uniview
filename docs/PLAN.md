@@ -22,7 +22,7 @@ chạy theo phần quản trị doanh nghiệp của TeamViewer.
 | Hạng mục | Giai đoạn | Ưu tiên | Độ lớn | Phụ thuộc |
 |---|---|---|---|---|
 | Giữ phiên khi mất máy chủ, tự nối lại | 1 | P0 | Vừa | |
-| TURN/relay | 1 | P0 | Vừa | |
+| TURN/relay (đã làm) | 1 | P0 | Vừa | |
 | Hộp thoại Cho phép/Từ chối | 1 | P0 | Nhỏ | |
 | Đổi mật khẩu sau mỗi phiên | 1 | P0 | Nhỏ | |
 | Ký số bản Windows | 1 | P0 | Nhỏ | Hồ sơ SignPath |
@@ -55,7 +55,7 @@ Thông tin tra ngày 20/12/2026, ưu tiên trang chính thức của từng hãn
 | Tự dựng máy chủ | Có | ? | Có | ? |
 | Windows / macOS / Linux | Có / Có / Có (X11) | Trang tải chỉ có Windows | Có / Có / Có | Có / Có / Có |
 | Android / iOS | Không | Không thấy | Có / Có | Có / Có |
-| Mạng không nối thẳng được | **Không kết nối được** | Có | Có, qua relay | Có |
+| Mạng không nối thẳng được | Có từ 0.4 nếu máy chủ bật TURN; chưa qua được mạng chặn UDP | Có | Có, qua relay | Có |
 | Truyền tệp | Chỉ qua clipboard: văn bản và ảnh | Có; tệp lớn 2–8 GB cần trả phí | Có | Có |
 | Chat | Không | Có, là điểm mạnh | Có | Có |
 | Nhiều màn hình | Không | ? | Có | Có |
@@ -89,7 +89,7 @@ của 0.4 (mục 9 khi máy bị điều khiển chạy Windows).
 
 **Nghiêm trọng**
 
-1. **Không có relay.** Chỉ dùng STUN, nên mạng chặn UDP hoặc NAT đối xứng hai phía là không kết nối được.
+1. **Chưa qua được mạng chặn UDP.** Relay (TURN) dành cho NAT đối xứng hai phía, nhưng cũng cần UDP.
 2. **Phiên chết theo máy chủ trung gian.** Dữ liệu đi thẳng giữa hai máy, nhưng khi mất kết nối máy chủ thì client tự kết thúc
    luôn phiên. Mỗi lần deploy Worker hay mạng chớp một chút là người dùng bị văng.
 3. **Không tự nối lại.** Đổi Wi-Fi hay mất mạng vài giây là phải nhập lại từ đầu.
@@ -171,21 +171,19 @@ Còn lại:
 - Giải mã ở máy xem vẫn bằng CPU (khoảng 15–18 ms mỗi hình khi xem phim), là chỗ chậm nhất hiện nay. Nên chuyển sang GPU.
 - Giữ khung hình trên GPU từ lúc chụp tới lúc mã hóa. H.265/AV1 xét sau, H.265 cần xem xét bằng sáng chế.
 
-### TURN/relay (P0)
+### TURN/relay (P0) – đã làm, bật trên máy chủ ngày 20/12/2026
 
-- Dùng giao thức TURN chuẩn vì thư viện WebRTC đã hỗ trợ sẵn, không cần tự viết relay. Dữ liệu qua TURN vẫn được mã hóa
-  DTLS giữa hai máy.
-- Máy chủ trung gian cấp tài khoản TURN tạm thời, hạn ngắn, chỉ cho cặp máy đã được chấp nhận. Không nhúng mật khẩu TURN
-  vào ứng dụng.
-- Chuẩn bị hai lựa chọn: dịch vụ TURN của Cloudflare (hợp với Worker hiện có; miễn phí 1.000 GB đầu mỗi
-  tháng, sau đó 0,05 USD/GB, tra ngày 20/12/2026) và coturn cho người tự dựng máy chủ.
-- **Giới hạn của thư viện:** webrtc-rs 0.12 chỉ nối tới máy chủ TURN qua UDP. Vì vậy bước này giải quyết được NAT đối xứng hai
-  phía, nhưng chưa giải quyết được mạng chặn hẳn UDP. Muốn qua TCP/TLS cổng 443 thì phải nâng cấp hoặc bổ sung thư viện,
-  hoặc tự viết relay qua WebSocket; tách thành việc riêng.
-- Giao diện hiện "Trực tiếp" hay "Qua máy chủ chuyển tiếp".
-- **Cần quyết định:** ai trả tiền băng thông. Ở 3 Mbps, một giờ dùng hết khoảng 1,35 GB mỗi chiều. Nên đặt trần dung lượng
-  theo IP và theo phiên, đồng thời giảm bitrate khi đi qua relay.
-- **Xong khi:** hai máy đều sau NAT đối xứng vẫn kết nối được.
+- Dùng TURN của Cloudflare (1.000 GB đầu mỗi tháng miễn phí, sau đó 0,05 USD/GB) cho Worker, và coturn cho người tự dựng
+  máy chủ. Dữ liệu qua TURN vẫn được mã hóa DTLS giữa hai máy.
+- Máy chủ trung gian cấp tài khoản TURN dùng trong 4 giờ, chỉ cho hai máy vừa chấp nhận nhau, tối đa 30 lần mỗi giờ cho một
+  IP. Phiên dài hơn 4 giờ tự nối lại và nhận tài khoản mới.
+- **Trần chi phí:** Cloudflare không có giới hạn tiền cho TURN, nên Worker tự đo lưu lượng (5 phút một lần) và ngừng cấp khi 31
+  ngày gần nhất dùng hết 900 GB. Không đo được thì cũng không cấp. Phiên đang chạy vẫn tiếp tục, nên có thể vượt một ít.
+- Ưu tiên nối thẳng; khi qua TURN, giao diện báo rõ, và hình cùng tệp mỗi thứ bị giới hạn khoảng 8 Mbps.
+- **Chưa có:** trần dung lượng riêng cho từng IP. Một người cố ý phá có thể dùng hết phần miễn phí của cả tháng.
+- **Chưa giải quyết:** webrtc-rs 0.12 chỉ nối tới TURN qua UDP, nên mạng chặn hẳn UDP vẫn không kết nối được. Muốn qua
+  TCP/TLS cổng 443 thì phải bổ sung thư viện hoặc tự viết relay qua WebSocket; tách thành việc riêng.
+- Đã thử phiên thật qua TURN của Cloudflare trên một máy. **Còn phải thử:** hai máy thật đều sau NAT đối xứng.
 
 ### Hộp thoại Cho phép/Từ chối (P0) – đã làm
 
@@ -350,7 +348,7 @@ Còn lại:
 1. Giữ phiên khi mất máy chủ: lỗi gây khó chịu nhất và không phụ thuộc việc khác.
 2. Thêm phiên bản giao thức và danh sách khả năng hỗ trợ.
 3. Hộp thoại Cho phép/Từ chối và đổi mật khẩu sau phiên: nhỏ, hiệu quả thấy ngay.
-4. TURN của Cloudflare, kèm trần dung lượng để không phát sinh chi phí.
+4. Thử TURN với hai máy thật ở hai mạng khác nhau.
 5. Sửa phần nói về chữ ký trong README, nộp hồ sơ SignPath và đăng ký Apple Developer, vì các khâu duyệt có thể mất thời gian.
 
 ## Nguồn

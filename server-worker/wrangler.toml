@@ -3,6 +3,11 @@ main = "src/index.js"
 compatibility_date = "2026-12-01"
 workers_dev = true
 
+# Relaying (Cloudflare TURN) is off until the secrets TURN_KEY_ID, TURN_KEY_API_TOKEN, ACCOUNT_ID and
+# ANALYTICS_TOKEN are set, see README. It stops at this much traffic in 31 days; 1000 GB a month are free.
+[vars]
+TURN_LIMIT_GB = "900"
+
 [[durable_objects.bindings]]
 name = "HUB"
 class_name = "Hub"

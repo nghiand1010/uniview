@@ -251,6 +251,7 @@ impl App {
                 let ctx = cc.egui_ctx.clone();
                 files::Files::new(move || ctx.request_repaint())
             },
+            relayed: Arc::default(),
             ctx: cc.egui_ctx.clone(),
         });
         let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
