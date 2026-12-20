@@ -1,6 +1,7 @@
 #![cfg_attr(all(not(debug_assertions), target_os = "windows"), windows_subsystem = "windows")]
 //! Uniview – free remote desktop control (Rust version).
 
+mod auth;
 #[cfg(test)]
 mod bench;
 mod clipboard;
@@ -155,6 +156,8 @@ enum Mode {
 
 /// Someone with the right password is waiting for permission to connect.
 struct AskDialog {
+    /// The password did not pass through the server
+    secure: bool,
     files: bool,
     ask: u64,
     peer: String,
@@ -176,6 +179,8 @@ struct App {
     mode: Mode,
     hosting: Option<String>,
     ask: Option<AskDialog>,
+    /// (ID, password): the other machine runs an old version, which would have to be sent the password itself
+    old_host: Option<(String, String)>,
     /// What the user allowed in the dialog for the session about to start: control (or only viewing), files
     granted: Option<(bool, bool)>,
     /// The same settings to go back to after a session with its own choice
@@ -276,6 +281,7 @@ impl App {
             mode: Mode::Home,
             hosting: None,
             ask: None,
+            old_host: None,
             granted: None,
             allowed_before: None,
             connecting_since: std::time::Instant::now(),
@@ -325,6 +331,11 @@ impl App {
                     self.connecting = false;
                     self.error = e;
                 }
+                CoreEvent::OldHost { id, password } => {
+                    log::warn!("{id} runs an old version");
+                    self.connecting = false;
+                    self.old_host = Some((id, password));
+                }
                 CoreEvent::ViewerStarted(peer) => {
                     self.connecting = false;
                     self.error.clear();
@@ -341,9 +352,9 @@ impl App {
                         *state = s;
                     }
                 }
-                CoreEvent::Ask { ask, peer, timeout } => {
+                CoreEvent::Ask { ask, peer, timeout, secure } => {
                     log::info!("{peer} asks to connect");
-                    self.ask = Some(AskDialog { files: self.shared.allow_files.load(Ordering::Relaxed), ask, peer, since: std::time::Instant::now(), timeout });
+                    self.ask = Some(AskDialog { secure, files: self.shared.allow_files.load(Ordering::Relaxed), ask, peer, since: std::time::Instant::now(), timeout });
                     let ctx = &self.shared.ctx;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
@@ -431,7 +442,7 @@ impl App {
         }
         self.connecting = true;
         self.connecting_since = std::time::Instant::now();
-        let _ = self.cmd.send(UiCmd::Connect { id, password: self.partner_pass.trim().to_string() });
+        let _ = self.cmd.send(UiCmd::Connect { id, password: self.partner_pass.trim().to_string(), plain: false });
     }
 
     // ---------------- Main screen ----------------
@@ -1091,6 +1102,42 @@ impl App {
         self.send_input(Input::Key { k: k.into(), down: false });
     }
 
+    /// Ask before sending the password in a way that the server can read.
+    fn ui_old_host(&mut self, ctx: &egui::Context) {
+        let Some((id, password)) = &self.old_host else { return };
+        let mut answer = None;
+        egui::Modal::new(egui::Id::unique("old_host")).show(ctx, |ui| {
+            ui.set_width(440.0);
+            ui.label(RichText::new(t(K::OldHostTitle)).size(19.0).strong());
+            ui.add_space(4.0);
+            ui.label(RichText::new(t(K::OldHostWarning)).color(Color32::from_rgb(251, 191, 36)));
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if ui.add(egui::Button::new(RichText::new(t(K::Cancel)).color(Color32::WHITE).strong()).fill(BLUE)).clicked() {
+                    answer = Some(false);
+                }
+                if ui.button(t(K::OldHostGo)).clicked() {
+                    answer = Some(true);
+                }
+            });
+        });
+        // Testing: UNIVIEW_OLD=1 agrees by itself. Not in released builds.
+        #[cfg(debug_assertions)]
+        if std::env::var_os("UNIVIEW_OLD").is_some() {
+            answer = Some(true);
+        }
+        match answer {
+            Some(true) => {
+                self.connecting = true;
+                self.connecting_since = std::time::Instant::now();
+                let _ = self.cmd.send(UiCmd::Connect { id: id.clone(), password: password.clone(), plain: true });
+            }
+            Some(false) => {}
+            None => return,
+        }
+        self.old_host = None;
+    }
+
     /// "Someone wants to connect": allow control, only viewing, or nothing.
     fn ui_ask(&mut self, ctx: &egui::Context) {
         let Some(a) = &mut self.ask else { return };
@@ -1102,6 +1149,10 @@ impl App {
             ui.add_space(4.0);
             ui.label(RichText::new(t(K::AskWarning)).color(Color32::from_rgb(251, 191, 36)));
             ui.add_space(10.0);
+            if !a.secure {
+                ui.label(RichText::new(t(K::OldViewer)).color(MUTED));
+                ui.add_space(6.0);
+            }
             ui.checkbox(&mut a.files, t(K::AllowFiles));
             ui.add_space(6.0);
             // Not clickable at first, so that a click meant for something else cannot let anyone in
@@ -1190,6 +1241,7 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.ui_ask(&ui.ctx().clone());
+        self.ui_old_host(&ui.ctx().clone());
         self.ui_host_banner(ui);
         match self.mode {
             Mode::Home => self.ui_home(ui),

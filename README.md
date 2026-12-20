@@ -6,7 +6,7 @@ A free, open-source remote desktop app in the spirit of TeamViewer/AnyDesk, writ
 - A helper enters the ID and password to view the screen and, if the user allows it, control the mouse and keyboard.
 - The person at the computer is asked first: **Allow control**, **View only** or **Deny** (can be turned off).
 - A banner with a **Disconnect** button is always shown on the controlled computer.
-- Screen (H.264), input and clipboard travel **peer-to-peer** over WebRTC, encrypted with DTLS. The signaling server only pairs the two computers and never sees the screen.
+- Screen (H.264), input and clipboard travel **peer-to-peer** over WebRTC, encrypted with DTLS. The signaling server only pairs the two computers. It never sees the screen, and since 0.4 not the password either.
 
 ## Download
 
@@ -27,6 +27,7 @@ The interface is available in English, Vietnamese, Chinese (Simplified), Japanes
 ## Features
 
 - ID + password, 1-minute lockout after 5 wrong passwords (per connecting computer)
+- The two computers prove to each other that they know the password (SPAKE2) without showing it to the server, and notice if the server interferes with the connection (both need 0.4 or later; there is a warning before connecting to an older version)
 - Screen viewing at up to 60 fps in the native resolution: text stays sharp even while scrolling, because still areas, typing and scrolling are sent as exact pixels and only large motion as video
 - Adapts to the speed of the network and of both computers; choose between *Smooth* and *Sharp* video, and click the fps display for latency, bandwidth and packet loss
 - H.264 encoding on the GPU on Windows, on the CPU elsewhere
@@ -50,6 +51,7 @@ Uniview/
 │   └── src/
 │       ├── main.rs      UI (egui)
 │       ├── core.rs      Signaling client + WebRTC sessions
+│       ├── auth.rs      Proves that both sides know the password, without showing it to the server
 │       ├── stream.rs    Screen pipeline: capture, encode, send / receive, decode, draw
 │       ├── screen.rs    Splits the screen into tiles: exact, copied (scrolling) or video
 │       ├── transport.rs Packets, retransmission, parity and bandwidth estimate
@@ -114,6 +116,9 @@ The protocol (WebSocket, JSON): `register {id, key}` → `registered {id}`; `con
 the version of the app's protocol (1 since 0.4, absent before); the server just relays it.
 `key` is a random secret created by the app; the server stores only its SHA-256 and gives an owned ID only to the
 holder of its key. Limits per IP and minute: 30 `register`, 20 `connect`, 5 wrong passwords.
+
+The `password` and `code` fields carry the SPAKE2 exchange described in [auth.rs](native/src/auth.rs), so a server must
+relay at least 64 characters of both. `server-worker/test/evil-server.mjs` is a server that attacks its users, for testing.
 
 `node server-worker/test/signaling.mjs ws://localhost:8080` checks a running server (about 70 seconds).
 

@@ -1,5 +1,6 @@
 //! Network core: signaling server connection, connect-request handling, WebRTC session setup.
 
+use crate::auth::{self, Request, Secret};
 use crate::files::{self, Files};
 use crate::proto::{self, Control, Input, Reassembler, Screen};
 use crate::screen::Canvas;
@@ -9,7 +10,7 @@ use crate::{clipboard, config, i18n, inject, video};
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -44,12 +45,15 @@ const SETUP_TIMEOUT: Duration = Duration::from_secs(25);
 const ASK_TIMEOUT: Duration = Duration::from_secs(30);
 const ASK_TIMEOUT_OLD: Duration = Duration::from_secs(12);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(45);
-/// A resume token travels in the password field, so it needs no support from the server.
-const RESUME_PREFIX: &str = "resume:";
+/// The two messages of a viewer proving that it knows the password must follow each other within this time.
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(60);
+const MAX_HANDSHAKES: usize = 100;
 
 /// Commands from the UI to the core
 pub enum UiCmd {
-    Connect { id: String, password: String },
+    /// `plain`: the other machine runs a version before 0.4, which has to be sent the password itself, so that the
+    /// server can read it. Only after the user has agreed
+    Connect { id: String, password: String, plain: bool },
     Disconnect,
     Input(Input),
     /// Ctrl+V on the controlling machine: send the latest clipboard, then paste on the other machine
@@ -70,7 +74,10 @@ pub enum CoreEvent {
     ViewerState(String),
     HostStarted(String),
     /// Someone entered the right password: ask the user whether to let them in
-    Ask { ask: u64, peer: String, timeout: Duration },
+    /// `secure`: without the server being able to read it
+    Ask { ask: u64, peer: String, timeout: Duration, secure: bool },
+    /// The other machine seems to run a version before 0.4: ask the user before sending the password itself
+    OldHost { id: String, password: String },
     /// The question is no longer relevant
     AskGone,
     SessionEnded(Option<String>),
@@ -122,8 +129,9 @@ struct Session {
     n: u64,
     role: Role,
     peer: String,
-    /// Protocol version of the other machine
-    peer_v: u64,
+    link: Link,
+    /// The offer that was sent or accepted; the answer has to belong to it
+    offer: String,
     /// Secret for resuming: created by the host, received by the viewer
     token: Arc<Mutex<Option<String>>>,
     /// The two machines are connected to each other right now
@@ -157,35 +165,78 @@ enum Internal {
     AskTimeout(u64),
 }
 
+/// What the two machines have agreed on before connecting
+#[derive(Clone)]
+struct Link {
+    /// Protocol version of the other machine
+    peer_v: u64,
+    /// Shared key; None = the other machine runs a version before 0.4
+    key: Option<auth::Key>,
+}
+
 /// A connection waiting for the user's permission
 struct Ask {
     n: u64,
     from: String,
-    peer_v: u64,
+    link: Link,
+}
+
+/// Host: somebody has started to prove that they know the secret
+struct Handshake {
+    from: String,
+    what: Secret,
+    secret: String,
+    key: auth::Key,
+    at: Instant,
+}
+
+/// Viewer: the request sent last, for a new session or to resume one
+struct Knock {
+    to: String,
+    /// Empty when resuming
+    password: String,
+    stage: Stage,
+}
+
+enum Stage {
+    Started(auth::Viewer),
+    Proved(auth::Key),
+    Plain,
 }
 
 /// Wrong passwords, counted separately for each connecting ID so that one person
 /// cannot lock everybody else out.
 #[derive(Default)]
-struct Attempts(HashMap<String, (u32, Instant)>);
+struct Attempts {
+    by_id: HashMap<String, (u32, Instant)>,
+    /// All of them lately. The server can invent as many IDs as it likes
+    all: VecDeque<Instant>,
+}
 
 impl Attempts {
     const MAX: u32 = 5;
+    /// For everybody together: one per second, so that trying all passwords takes decades
+    const MAX_ALL: usize = 60;
     /// Both the lockout time and how long a wrong password is remembered.
     const LOCK: Duration = Duration::from_secs(60);
 
     fn locked(&self, id: &str, now: Instant) -> bool {
-        self.0.get(id).is_some_and(|(n, last)| *n >= Self::MAX && now.duration_since(*last) < Self::LOCK)
+        let all = self.all.iter().filter(|t| now.duration_since(**t) < Self::LOCK).count();
+        all >= Self::MAX_ALL || self.by_id.get(id).is_some_and(|(n, last)| *n >= Self::MAX && now.duration_since(*last) < Self::LOCK)
     }
 
     fn failed(&mut self, id: &str, now: Instant) {
-        self.0.retain(|_, (_, last)| now.duration_since(*last) < Self::LOCK);
-        let e = self.0.entry(id.to_string()).or_insert((0, now));
+        self.all.push_back(now);
+        while self.all.len() > Self::MAX_ALL {
+            self.all.pop_front();
+        }
+        self.by_id.retain(|_, (_, last)| now.duration_since(*last) < Self::LOCK);
+        let e = self.by_id.entry(id.to_string()).or_insert((0, now));
         *e = (e.0 + 1, now);
     }
 
     fn succeeded(&mut self, id: &str) {
-        self.0.remove(id);
+        self.by_id.remove(id);
     }
 }
 
@@ -201,6 +252,8 @@ struct Core {
     /// Connection attempt waiting for an answer: (number, ID)
     pending_connect: Option<(u64, String)>,
     ask: Option<Ask>,
+    handshakes: Vec<Handshake>,
+    knock: Option<Knock>,
     /// Source of numbers for sessions, questions and connection attempts
     counter: u64,
     attempts: Attempts,
@@ -273,7 +326,7 @@ impl Core {
     async fn connection_lost(&mut self, n: u64) {
         let Some(s) = self.session.as_mut().filter(|s| s.n == n) else { return };
         let can_resume = match s.role {
-            Role::Host => s.peer_v >= 1,
+            Role::Host => s.link.peer_v >= 1,
             Role::Viewer => s.token.lock().unwrap().is_some(),
         };
         if !s.was_live || !can_resume {
@@ -295,6 +348,15 @@ impl Core {
         let _ = self.internal.send(Internal::Resume(n));
     }
 
+    /// Ask to be let in, proving that we know the secret.
+    fn start_knock(&mut self, to: String, what: Secret, secret: &str) {
+        let Some(me) = &self.my_id else { return };
+        let (state, msg) = auth::Viewer::start(what, secret, me, &to);
+        self.send(json!({"type": "connect", "to": to, "password": msg, "v": proto::VERSION}));
+        let password = if what == Secret::Password { secret.to_string() } else { String::new() };
+        self.knock = Some(Knock { to, password, stage: Stage::Started(state) });
+    }
+
     /// Runs every few seconds while session n is broken.
     async fn try_resume(&mut self, n: u64) {
         let Some(s) = self.session.as_ref().filter(|s| s.n == n) else { return };
@@ -305,15 +367,14 @@ impl Core {
         }
         if s.role == Role::Viewer {
             let token = s.token.lock().unwrap().clone().unwrap_or_default();
-            self.send(json!({
-                "type": "connect", "to": s.peer, "password": format!("{RESUME_PREFIX}{token}"), "v": proto::VERSION
-            }));
+            let peer = s.peer.clone();
+            self.start_knock(peer, Secret::Token, &token);
         }
         self.after(RESUME_EVERY, Internal::Resume(n));
     }
 
     /// Replace the broken connection of the current session with a new one.
-    async fn restart(&mut self, peer: String, peer_v: u64) {
+    async fn restart(&mut self, peer: String, link: Link) {
         let Some(old) = self.session.take() else { return };
         old.stop.store(true, Ordering::Relaxed);
         let old_pc = old.pc.clone();
@@ -322,8 +383,8 @@ impl Core {
         });
         let n = self.next_n();
         let started = match old.role {
-            Role::Host => self.start_host(n, peer, peer_v, old.token.clone()).await,
-            Role::Viewer => self.start_viewer(n, peer, peer_v, old.token.clone()).await,
+            Role::Host => self.start_host(n, peer, link, old.token.clone()).await,
+            Role::Viewer => self.start_viewer(n, peer, link, old.token.clone()).await,
         };
         match started {
             Ok(mut s) => {
@@ -363,14 +424,45 @@ impl Core {
                 self.on_connect_request(from, msg["password"].as_str().unwrap_or(""), v).await
             }
             "connect-response" => {
+                let Some(knock) = self.knock.take_if(|k| k.to == from) else { return };
                 let ok = msg["ok"].as_bool() == Some(true);
-                let peer_v = msg["v"].as_u64().unwrap_or(0);
+                let code = msg["code"].as_str().unwrap_or("");
+                let mut peer_v = msg["v"].as_u64().unwrap_or(0);
+                let mut key = None;
+                match knock.stage {
+                    Stage::Started(state) if !ok && auth::Viewer::is_reply(code) => {
+                        let Some((key, proof)) = state.finish(code) else { return };
+                        self.send(json!({"type": "connect", "to": from, "password": proof, "v": proto::VERSION}));
+                        self.knock = Some(Knock { to: knock.to, password: knock.password, stage: Stage::Proved(key) });
+                        return;
+                    }
+                    // It took our message for the password itself
+                    Stage::Started(_) if !ok && code == "bad_password" && self.session.is_none() => {
+                        if self.pending_connect.take().is_some() {
+                            self.emit(CoreEvent::OldHost { id: from, password: knock.password });
+                        }
+                        return;
+                    }
+                    Stage::Started(_) if ok => {
+                        log::error!("accepted without any proof");
+                        if self.session.is_none() && self.pending_connect.take().is_some() {
+                            self.emit(CoreEvent::ConnectError(t(K::NotVerified).into()));
+                        }
+                        return;
+                    }
+                    Stage::Started(_) | Stage::Plain => {}
+                    Stage::Proved(k) => {
+                        key = Some(k);
+                        peer_v = peer_v.max(1); // older servers do not pass it on
+                    }
+                }
+                let link = Link { peer_v, key };
                 if let Some(s) = &self.session {
                     // Answer to a resume request; `stop` = its connection is closed and no new one has been started
                     let broken = s.role == Role::Viewer && s.lost_at.is_some() && s.stop.load(Ordering::Relaxed);
                     if broken && s.peer == from {
                         if ok {
-                            self.restart(from, peer_v).await;
+                            self.restart(from, link).await;
                         } else if msg["code"].as_str() == Some("session_gone") {
                             self.end_session(Some(t(K::PeerLeft).into()), false).await;
                         } // otherwise (offline, rate_limited...) keep trying
@@ -393,7 +485,7 @@ impl Core {
                     return;
                 }
                 let n = self.next_n();
-                match self.start_viewer(n, from.clone(), peer_v, Arc::default()).await {
+                match self.start_viewer(n, from.clone(), link, Arc::default()).await {
                     Ok(s) => {
                         self.session = Some(s);
                         self.after(SETUP_TIMEOUT, Internal::SetupTimeout(n));
@@ -403,7 +495,7 @@ impl Core {
                 }
             }
             "signal" => {
-                let Some(s) = &self.session else { return };
+                let Some(s) = &mut self.session else { return };
                 if s.peer != from {
                     return;
                 }
@@ -412,12 +504,28 @@ impl Core {
                 let pc = s.pc.clone();
                 let role = s.role;
                 let peer = s.peer.clone();
+                // The description says which certificate the other machine uses: make sure it really comes from there
+                if let Some(key) = &s.link.key {
+                    let proof = msg["data"]["proof"].as_str().unwrap_or("");
+                    let genuine = match role {
+                        Role::Viewer => key.check_offer(&desc.sdp, proof),
+                        Role::Host => key.check_answer(&s.offer, &desc.sdp, proof),
+                    };
+                    if !genuine {
+                        log::error!("the connection data from {peer} has been changed on the way");
+                        return self.end_session(Some(t(K::NotVerified).into()), true).await;
+                    }
+                }
+                if role == Role::Viewer {
+                    s.offer = desc.sdp.clone();
+                }
+                let (key, offer) = (s.link.key.clone(), s.offer.clone());
                 let res: anyhow::Result<()> = async {
                     pc.set_remote_description(desc).await?;
                     if role == Role::Viewer {
                         let answer = pc.create_answer(None).await?;
                         let local = gather(&pc, answer).await?;
-                        self.send(json!({"type": "signal", "to": peer, "data": {"sdp": local}}));
+                        self.send(json!({"type": "signal", "to": peer, "data": signed(&local, |sdp| Some(key?.sign_answer(&offer, sdp)))}));
                     }
                     Ok(())
                 }
@@ -443,17 +551,29 @@ impl Core {
         let reject = |me: &Self, code: &str, key: K| {
             me.send(json!({"type": "connect-response", "to": from, "ok": false, "code": code, "reason": t(key), "v": proto::VERSION}));
         };
-        if let Some(token) = password.strip_prefix(RESUME_PREFIX) {
-            let known = self
-                .session
-                .as_ref()
-                .is_some_and(|s| s.role == Role::Host && s.token.lock().unwrap().as_deref() == Some(token));
-            if !known {
-                return reject(self, "session_gone", K::PeerLeft);
+        let request = auth::parse(password);
+        // A viewer comes back to its session
+        if let Request::Start(Secret::Token, msg) = request {
+            let Some(token) = self.hosting_token() else { return reject(self, "session_gone", K::PeerLeft) };
+            return self.answer_handshake(from, Secret::Token, token, msg);
+        }
+        let mut link = Link { peer_v, key: None };
+        let mut proved = false;
+        if let Request::Confirm(proof) = request {
+            // Each handshake is good for one try
+            let i = self.handshakes.iter().position(|h| h.from == from && h.at.elapsed() < HANDSHAKE_TIMEOUT);
+            let Some(h) = i.map(|i| self.handshakes.remove(i)) else { return reject(self, "bad_password", K::BadPassword) };
+            let right = h.key.confirmed(proof);
+            link = Link { peer_v: peer_v.max(1), key: Some(h.key) }; // older servers do not pass the version on
+            if h.what == Secret::Token {
+                if !right || self.hosting_token() != Some(h.secret) {
+                    return reject(self, "session_gone", K::PeerLeft);
+                }
+                log::info!("{from} resumes the session");
+                self.send(json!({"type": "connect-response", "to": from, "ok": true, "v": proto::VERSION}));
+                return self.restart(from, link).await;
             }
-            log::info!("{from} resumes the session");
-            self.send(json!({"type": "connect-response", "to": from, "ok": true, "v": proto::VERSION}));
-            return self.restart(from, peer_v).await;
+            proved = right && *self.shared.password.lock().unwrap() == h.secret;
         }
         // A broken session does not keep others out, and its viewer may also start over with the password
         let in_use = self.session.as_ref().is_some_and(|s| s.role == Role::Viewer || (s.lost_at.is_none() && s.peer != from));
@@ -464,20 +584,48 @@ impl Core {
         if self.attempts.locked(&from, now) {
             return reject(self, "locked", K::Locked);
         }
-        let ok = *self.shared.password.lock().unwrap() == password;
+        let ok = match request {
+            Request::Start(what, msg) => {
+                let secret = self.shared.password.lock().unwrap().clone();
+                return self.answer_handshake(from, what, secret, msg);
+            }
+            Request::Confirm(_) => proved,
+            Request::Plain(password) => *self.shared.password.lock().unwrap() == password,
+        };
         if !ok {
             self.attempts.failed(&from, now);
             return reject(self, "bad_password", K::BadPassword);
         }
         self.attempts.succeeded(&from);
+        let secure = link.key.is_some();
+        log::info!("{from} knows the password{}", if secure { "" } else { " (old version: the server could read it)" });
         if !self.shared.ask_first.load(Ordering::Relaxed) {
-            return self.accept(from, peer_v).await;
+            return self.accept(from, link).await;
         }
         let n = self.next_n();
-        let timeout = if peer_v >= 1 { ASK_TIMEOUT } else { ASK_TIMEOUT_OLD };
-        self.emit(CoreEvent::Ask { ask: n, peer: from.clone(), timeout });
-        self.ask = Some(Ask { n, from, peer_v });
+        let timeout = if link.peer_v >= 1 { ASK_TIMEOUT } else { ASK_TIMEOUT_OLD };
+        self.emit(CoreEvent::Ask { ask: n, peer: from.clone(), timeout, secure });
+        self.ask = Some(Ask { n, from, link });
         self.after(timeout, Internal::AskTimeout(n));
+    }
+
+    /// What a viewer needs to come back to the session hosted here
+    fn hosting_token(&self) -> Option<String> {
+        self.session.as_ref().filter(|s| s.role == Role::Host).and_then(|s| s.token.lock().unwrap().clone())
+    }
+
+    /// Second message of the exchange described in auth.rs. Says nothing about whether the secret is right.
+    fn answer_handshake(&mut self, from: String, what: Secret, secret: String, msg: &str) {
+        let Some(me) = &self.my_id else { return };
+        let Some((key, code)) = auth::host(what, &secret, &from, me, msg) else {
+            return log::warn!("invalid handshake from {from}");
+        };
+        self.handshakes.retain(|h| h.from != from && h.at.elapsed() < HANDSHAKE_TIMEOUT);
+        if self.handshakes.len() >= MAX_HANDSHAKES {
+            self.handshakes.remove(0);
+        }
+        self.send(json!({"type": "connect-response", "to": from, "ok": false, "code": code, "v": proto::VERSION}));
+        self.handshakes.push(Handshake { from, what, secret, key, at: Instant::now() });
     }
 
     /// The question is settled without a connection.
@@ -490,13 +638,13 @@ impl Core {
         }
     }
 
-    async fn accept(&mut self, from: String, peer_v: u64) {
+    async fn accept(&mut self, from: String, link: Link) {
         self.end_session(None, false).await; // a broken one, or an older one with the same viewer
         self.send(json!({"type": "connect-response", "to": from, "ok": true, "v": proto::VERSION}));
         let n = self.next_n();
         let secret: [u8; 16] = rand::random();
         let token: String = secret.iter().map(|b| format!("{b:02x}")).collect();
-        match self.start_host(n, from.clone(), peer_v, Arc::new(Mutex::new(Some(token)))).await {
+        match self.start_host(n, from.clone(), link, Arc::new(Mutex::new(Some(token)))).await {
             Ok(s) => {
                 self.session = Some(s);
                 self.after(SETUP_TIMEOUT, Internal::SetupTimeout(n));
@@ -542,7 +690,8 @@ impl Core {
         }
     }
 
-    async fn start_host(&mut self, n: u64, peer: String, peer_v: u64, token: Arc<Mutex<Option<String>>>) -> anyhow::Result<Session> {
+    async fn start_host(&mut self, n: u64, peer: String, link: Link, token: Arc<Mutex<Option<String>>>) -> anyhow::Result<Session> {
+        let peer_v = link.peer_v;
         let pc = new_peer().await?;
         let stop = Arc::new(AtomicBool::new(false));
         let keyframe = Arc::new(AtomicBool::new(true));
@@ -670,11 +819,12 @@ impl Core {
 
         let offer = pc.create_offer(None).await?;
         let local = gather(&pc, offer).await?;
-        self.send(json!({"type": "signal", "to": peer, "data": {"sdp": local}}));
-        Ok(Session { n, role: Role::Host, peer, peer_v, token, live: false, was_live: false, lost_at: None, pc, stop, input_dc: Arc::new(Mutex::new(Some(input_dc))), clip: Arc::new(Mutex::new(Some(clip))) })
+        self.send(json!({"type": "signal", "to": peer, "data": signed(&local, |sdp| Some(link.key.as_ref()?.sign_offer(sdp)))}));
+        Ok(Session { n, role: Role::Host, peer, link, offer: local.sdp, token, live: false, was_live: false, lost_at: None, pc, stop, input_dc: Arc::new(Mutex::new(Some(input_dc))), clip: Arc::new(Mutex::new(Some(clip))) })
     }
 
-    async fn start_viewer(&mut self, n: u64, peer: String, peer_v: u64, token: Arc<Mutex<Option<String>>>) -> anyhow::Result<Session> {
+    async fn start_viewer(&mut self, n: u64, peer: String, link: Link, token: Arc<Mutex<Option<String>>>) -> anyhow::Result<Session> {
+        let peer_v = link.peer_v;
         let pc = new_peer().await?;
         let stop = Arc::new(AtomicBool::new(false));
         let input_slot: Arc<Mutex<Option<Arc<RTCDataChannel>>>> = Arc::new(Mutex::new(None));
@@ -787,16 +937,21 @@ impl Core {
             }));
         }
 
-        Ok(Session { n, role: Role::Viewer, peer, peer_v, token, live: false, was_live: false, lost_at: None, pc, stop, input_dc: input_slot, clip: clip_slot })
+        Ok(Session { n, role: Role::Viewer, peer, link, offer: String::new(), token, live: false, was_live: false, lost_at: None, pc, stop, input_dc: input_slot, clip: clip_slot })
     }
 
     async fn on_cmd(&mut self, cmd: UiCmd) {
         match cmd {
-            UiCmd::Connect { id, password } => {
+            UiCmd::Connect { id, password, plain } => {
                 if self.session.is_some() {
                     return self.emit(CoreEvent::ConnectError(t(K::InOtherSession).into()));
                 }
-                self.send(json!({"type": "connect", "to": id, "password": password, "v": proto::VERSION}));
+                if plain {
+                    self.send(json!({"type": "connect", "to": id, "password": password, "v": proto::VERSION}));
+                    self.knock = Some(Knock { to: id.clone(), password, stage: Stage::Plain });
+                } else {
+                    self.start_knock(id.clone(), Secret::Password, &password);
+                }
                 let n = self.next_n();
                 self.pending_connect = Some((n, id));
                 self.after(CONNECT_TIMEOUT, Internal::ConnectTimeout(n));
@@ -828,7 +983,7 @@ impl Core {
                 }
             }
             UiCmd::Answer { ask, allow } => match self.ask.take() {
-                Some(a) if a.n == ask && allow => self.accept(a.from, a.peer_v).await,
+                Some(a) if a.n == ask && allow => self.accept(a.from, a.link).await,
                 Some(a) if a.n == ask => {
                     self.ask = Some(a);
                     self.decline("denied", K::Denied);
@@ -837,7 +992,7 @@ impl Core {
                 other => self.ask = other,
             },
             UiCmd::Control(c) => {
-                let s = self.session.as_ref().filter(|s| s.role == Role::Viewer && s.peer_v >= 1);
+                let s = self.session.as_ref().filter(|s| s.role == Role::Viewer && s.link.peer_v >= 1);
                 let dc = s.and_then(|s| s.input_dc.lock().unwrap().clone());
                 if let Some(dc) = dc {
                     send_control(&dc, &c).await;
@@ -878,6 +1033,8 @@ impl Core {
     /// The connection to the server is gone. The session, if any, goes on without it.
     fn server_lost(&mut self, reason: K) {
         self.out = None;
+        self.handshakes.clear();
+        self.knock = None;
         if self.ask.take().is_some() {
             self.emit(CoreEvent::AskGone); // the server has forgotten the request
         }
@@ -905,6 +1062,11 @@ impl Core {
             }
         }
     }
+}
+
+/// The data of a "signal" message: the description and, if there is a shared key, the proof that it comes from us
+fn signed(desc: &RTCSessionDescription, proof: impl FnOnce(&str) -> Option<String>) -> Value {
+    json!({"sdp": desc, "proof": proof(&desc.sdp)})
 }
 
 async fn send_control(dc: &RTCDataChannel, c: &Control) {
@@ -1001,6 +1163,8 @@ pub async fn run(
         session: None,
         pending_connect: None,
         ask: None,
+        handshakes: Vec::new(),
+        knock: None,
         counter: 0,
         attempts: Attempts::default(),
         server_error: None,
@@ -1093,6 +1257,12 @@ mod tests {
         assert!(!a.locked("111111111", t0 + Attempts::LOCK));
         a.failed("222222222", t0);
         a.succeeded("222222222");
-        assert!(!a.0.contains_key("222222222"));
+        assert!(!a.by_id.contains_key("222222222"));
+        // Many IDs together are limited as well
+        for i in 0..Attempts::MAX_ALL {
+            a.failed(&i.to_string(), t0);
+        }
+        assert!(a.locked("333333333", t0));
+        assert!(!a.locked("333333333", t0 + Attempts::LOCK));
     }
 }
