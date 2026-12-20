@@ -6,9 +6,10 @@ use crate::{clipboard, config, i18n, inject, video};
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use tokio_tungstenite::tungstenite::Message;
 use webrtc::api::interceptor_registry::register_default_interceptors;
@@ -68,8 +69,40 @@ struct Session {
     clip: Arc<Mutex<Option<clipboard::Clip>>>,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum ServerError {
+    /// Another instance registered with the same ID and key
+    Replaced,
+    RateLimited,
+}
+
 enum Internal {
     PeerGone(String, String),
+}
+
+/// Wrong passwords, counted separately for each connecting ID so that one person
+/// cannot lock everybody else out.
+#[derive(Default)]
+struct Attempts(HashMap<String, (u32, Instant)>);
+
+impl Attempts {
+    const MAX: u32 = 5;
+    /// Both the lockout time and how long a wrong password is remembered.
+    const LOCK: Duration = Duration::from_secs(60);
+
+    fn locked(&self, id: &str, now: Instant) -> bool {
+        self.0.get(id).is_some_and(|(n, last)| *n >= Self::MAX && now.duration_since(*last) < Self::LOCK)
+    }
+
+    fn failed(&mut self, id: &str, now: Instant) {
+        self.0.retain(|_, (_, last)| now.duration_since(*last) < Self::LOCK);
+        let e = self.0.entry(id.to_string()).or_insert((0, now));
+        *e = (e.0 + 1, now);
+    }
+
+    fn succeeded(&mut self, id: &str) {
+        self.0.remove(id);
+    }
 }
 
 struct Core {
@@ -81,8 +114,9 @@ struct Core {
     my_id: Option<String>,
     session: Option<Session>,
     pending_connect: Option<String>,
-    failed_attempts: u32,
-    locked_until: Option<std::time::Instant>,
+    attempts: Attempts,
+    /// The server told us why it is about to close the connection
+    server_error: Option<ServerError>,
 }
 
 impl Core {
@@ -122,6 +156,13 @@ impl Core {
                     self.emit(CoreEvent::Registered(id.to_string()));
                     self.emit(CoreEvent::Server { text: t(K::Ready).into(), ok: true });
                 }
+            }
+            "error" => {
+                self.server_error = match msg["code"].as_str() {
+                    Some("replaced") => Some(ServerError::Replaced),
+                    Some("rate_limited") => Some(ServerError::RateLimited),
+                    _ => None,
+                };
             }
             "connect-request" => self.on_connect_request(from, msg["password"].as_str().unwrap_or("")).await,
             "connect-response" => {
@@ -189,21 +230,16 @@ impl Core {
         if self.session.is_some() {
             return reject(self, "busy", K::PeerBusy);
         }
-        if let Some(t) = self.locked_until {
-            if std::time::Instant::now() < t {
-                return reject(self, "locked", K::Locked);
-            }
+        let now = Instant::now();
+        if self.attempts.locked(&from, now) {
+            return reject(self, "locked", K::Locked);
         }
         let ok = *self.shared.password.lock().unwrap() == password;
         if !ok {
-            self.failed_attempts += 1;
-            if self.failed_attempts >= 5 {
-                self.failed_attempts = 0;
-                self.locked_until = Some(std::time::Instant::now() + Duration::from_secs(60));
-            }
+            self.attempts.failed(&from, now);
             return reject(self, "bad_password", K::BadPassword);
         }
-        self.failed_attempts = 0;
+        self.attempts.succeeded(&from);
         self.send(json!({"type": "connect-response", "to": from, "ok": true}));
         match self.start_host(from.clone()).await {
             Ok(s) => {
@@ -473,6 +509,8 @@ pub async fn run(
 ) {
     let mut backoff = 1u64;
     let mut my_id = config::load_id();
+    let key = config::load_or_create_key();
+    let mut attempts = Attempts::default(); // kept across reconnections to the server
     loop {
         let emit = |text: String, ok: bool| {
             let _ = ui.send(CoreEvent::Server { text, ok });
@@ -511,10 +549,10 @@ pub async fn run(
             my_id: my_id.clone(),
             session: None,
             pending_connect: None,
-            failed_attempts: 0,
-            locked_until: None,
+            attempts: std::mem::take(&mut attempts),
+            server_error: None,
         };
-        core.send(json!({"type": "register", "id": my_id}));
+        core.send(json!({"type": "register", "id": my_id, "key": key}));
         let mut ping = tokio::time::interval(Duration::from_secs(25));
 
         let reason = loop {
@@ -541,9 +579,17 @@ pub async fn run(
             }
         };
         my_id = core.my_id.clone();
+        attempts = std::mem::take(&mut core.attempts);
+        let (reason, wait) = match core.server_error {
+            _ if reason == K::Reconnecting => (reason, 1),
+            // Reconnecting by itself would make the two instances throw each other out forever
+            Some(ServerError::Replaced) => (K::Replaced, u32::MAX as u64),
+            Some(ServerError::RateLimited) => (K::RateLimited, 30),
+            None => (reason, 1),
+        };
         core.end_session(Some(t(reason).into()), false).await;
         emit(t(reason).into(), false);
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        wait_or_reconnect(&mut cmd_rx, wait).await;
     }
 }
 
@@ -558,5 +604,29 @@ async fn wait_or_reconnect(cmd_rx: &mut UnboundedReceiver<UiCmd>, secs: u64) {
                 _ => {}
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wrong_passwords_are_counted_per_id() {
+        let mut a = Attempts::default();
+        let t0 = Instant::now();
+        for _ in 0..Attempts::MAX {
+            assert!(!a.locked("111111111", t0));
+            a.failed("111111111", t0);
+        }
+        assert!(a.locked("111111111", t0));
+        assert!(!a.locked("222222222", t0), "another ID must not be locked out");
+        assert!(!a.locked("111111111", t0 + Attempts::LOCK));
+        // After the lockout the count starts again
+        a.failed("111111111", t0 + Attempts::LOCK);
+        assert!(!a.locked("111111111", t0 + Attempts::LOCK));
+        a.failed("222222222", t0);
+        a.succeeded("222222222");
+        assert!(!a.0.contains_key("222222222"));
     }
 }
