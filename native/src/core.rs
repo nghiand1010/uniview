@@ -38,6 +38,8 @@ use webrtc::peer_connection::RTCPeerConnection;
 const RESUME_FOR: Duration = Duration::from_secs(60);
 /// The host waits a little longer than the viewer keeps trying.
 const HOST_KEEPS_FOR: Duration = Duration::from_secs(75);
+/// The server needs a moment to get access to a relay for us.
+const RELAY_TIMEOUT: Duration = Duration::from_secs(6);
 const RESUME_EVERY: Duration = Duration::from_secs(5);
 /// Time for the two machines to reach each other after the connection is accepted.
 const SETUP_TIMEOUT: Duration = Duration::from_secs(25);
@@ -107,6 +109,8 @@ pub struct Shared {
     /// Whoever connects to this computer may send files
     pub allow_files: AtomicBool,
     pub files: Arc<Files>,
+    /// The connection goes through a relay (TURN) server, whose traffic costs money
+    pub relayed: Arc<AtomicBool>,
     pub ctx: egui::Context,
 }
 
@@ -163,6 +167,8 @@ enum Internal {
     Resume(u64),
     ConnectTimeout(u64),
     AskTimeout(u64),
+    /// The server has not told us about a relay in time
+    RelayTimeout(u64),
 }
 
 /// What the two machines have agreed on before connecting
@@ -179,6 +185,15 @@ struct Ask {
     n: u64,
     from: String,
     link: Link,
+}
+
+/// Host: a viewer has been let in, but the server has not told us yet which relay to use
+struct Admitted {
+    n: u64,
+    from: String,
+    link: Link,
+    /// Back to the current session
+    resume: bool,
 }
 
 /// Host: somebody has started to prove that they know the secret
@@ -252,6 +267,9 @@ struct Core {
     /// Connection attempt waiting for an answer: (number, ID)
     pending_connect: Option<(u64, String)>,
     ask: Option<Ask>,
+    admitted: Option<Admitted>,
+    /// The server offers a relay
+    server_relays: bool,
     handshakes: Vec<Handshake>,
     knock: Option<Knock>,
     /// Source of numbers for sessions, questions and connection attempts
@@ -319,6 +337,7 @@ impl Core {
             self.emit(CoreEvent::SessionEnded(reason));
         }
         self.pending_connect = None;
+        self.admitted = None;
     }
 
     /// The machines can no longer reach each other. Keep the session for a while if the viewer is able to
@@ -374,7 +393,7 @@ impl Core {
     }
 
     /// Replace the broken connection of the current session with a new one.
-    async fn restart(&mut self, peer: String, link: Link) {
+    async fn restart(&mut self, peer: String, link: Link, relay: Vec<RTCIceServer>) {
         let Some(old) = self.session.take() else { return };
         old.stop.store(true, Ordering::Relaxed);
         let old_pc = old.pc.clone();
@@ -383,8 +402,8 @@ impl Core {
         });
         let n = self.next_n();
         let started = match old.role {
-            Role::Host => self.start_host(n, peer, link, old.token.clone()).await,
-            Role::Viewer => self.start_viewer(n, peer, link, old.token.clone()).await,
+            Role::Host => self.start_host(n, peer, link, old.token.clone(), relay).await,
+            Role::Viewer => self.start_viewer(n, peer, link, old.token.clone(), relay).await,
         };
         match started {
             Ok(mut s) => {
@@ -405,6 +424,7 @@ impl Core {
         let from = msg["from"].as_str().unwrap_or("").to_string();
         match kind {
             "registered" => {
+                self.server_relays = msg["relay"] == true;
                 if let Some(id) = msg["id"].as_str() {
                     config::save_id(id);
                     self.my_id = Some(id.to_string());
@@ -422,6 +442,11 @@ impl Core {
             "connect-request" => {
                 let v = msg["v"].as_u64().unwrap_or(0);
                 self.on_connect_request(from, msg["password"].as_str().unwrap_or(""), v).await
+            }
+            "relay" => {
+                if let Some(a) = self.admitted.take_if(|a| msg["to"] == a.from.as_str()) {
+                    self.begin(a, relay_servers(&msg)).await;
+                }
             }
             "connect-response" => {
                 let Some(knock) = self.knock.take_if(|k| k.to == from) else { return };
@@ -462,7 +487,7 @@ impl Core {
                     let broken = s.role == Role::Viewer && s.lost_at.is_some() && s.stop.load(Ordering::Relaxed);
                     if broken && s.peer == from {
                         if ok {
-                            self.restart(from, link).await;
+                            self.restart(from, link, relay_servers(&msg)).await;
                         } else if msg["code"].as_str() == Some("session_gone") {
                             self.end_session(Some(t(K::PeerLeft).into()), false).await;
                         } // otherwise (offline, rate_limited...) keep trying
@@ -485,7 +510,7 @@ impl Core {
                     return;
                 }
                 let n = self.next_n();
-                match self.start_viewer(n, from.clone(), link, Arc::default()).await {
+                match self.start_viewer(n, from.clone(), link, Arc::default(), relay_servers(&msg)).await {
                     Ok(s) => {
                         self.session = Some(s);
                         self.after(SETUP_TIMEOUT, Internal::SetupTimeout(n));
@@ -535,6 +560,9 @@ impl Core {
                 }
             }
             "bye" => {
+                if msg["lost"].as_bool() != Some(true) {
+                    self.admitted.take_if(|a| a.from == from);
+                }
                 let Some(s) = self.session.as_ref().filter(|s| s.peer == from) else { return };
                 // "lost": the peer only lost its server connection. The session does not need the server.
                 if msg["lost"].as_bool() == Some(true) && s.was_live {
@@ -571,13 +599,14 @@ impl Core {
                 }
                 log::info!("{from} resumes the session");
                 self.send(json!({"type": "connect-response", "to": from, "ok": true, "v": proto::VERSION}));
-                return self.restart(from, link).await;
+                return self.admit(from, link, true).await;
             }
             proved = right && *self.shared.password.lock().unwrap() == h.secret;
         }
         // A broken session does not keep others out, and its viewer may also start over with the password
         let in_use = self.session.as_ref().is_some_and(|s| s.role == Role::Viewer || (s.lost_at.is_none() && s.peer != from));
-        if in_use || self.ask.as_ref().is_some_and(|a| a.from != from) {
+        let others = self.ask.as_ref().is_some_and(|a| a.from != from) || self.admitted.as_ref().is_some_and(|a| a.from != from);
+        if in_use || others {
             return reject(self, "busy", K::PeerBusy);
         }
         let now = Instant::now();
@@ -641,10 +670,30 @@ impl Core {
     async fn accept(&mut self, from: String, link: Link) {
         self.end_session(None, false).await; // a broken one, or an older one with the same viewer
         self.send(json!({"type": "connect-response", "to": from, "ok": true, "v": proto::VERSION}));
+        self.admit(from, link, false).await;
+    }
+
+    /// We have just told the viewer to come in. Wait for the server to name a relay, if it has one.
+    async fn admit(&mut self, from: String, link: Link, resume: bool) {
+        let n = self.next_n();
+        let wait = self.server_relays && link.peer_v >= 1;
+        let a = Admitted { n, from, link, resume };
+        if !wait {
+            return self.begin(a, Vec::new()).await;
+        }
+        self.admitted = Some(a);
+        self.after(RELAY_TIMEOUT, Internal::RelayTimeout(n));
+    }
+
+    async fn begin(&mut self, a: Admitted, relay: Vec<RTCIceServer>) {
+        let Admitted { from, link, .. } = a;
+        if a.resume {
+            return self.restart(from, link, relay).await;
+        }
         let n = self.next_n();
         let secret: [u8; 16] = rand::random();
         let token: String = secret.iter().map(|b| format!("{b:02x}")).collect();
-        match self.start_host(n, from.clone(), link, Arc::new(Mutex::new(Some(token)))).await {
+        match self.start_host(n, from.clone(), link, Arc::new(Mutex::new(Some(token))), relay).await {
             Ok(s) => {
                 self.session = Some(s);
                 self.after(SETUP_TIMEOUT, Internal::SetupTimeout(n));
@@ -675,7 +724,10 @@ impl Core {
                 s.live = true;
                 s.was_live = true;
                 s.lost_at = None;
-                t(K::StConnected)
+                let relayed = is_relayed(&s.pc).await;
+                self.shared.relayed.store(relayed, Ordering::Relaxed);
+                log::info!("connected {}", if relayed { "through a relay" } else { "directly" });
+                if relayed { t(K::StRelayed) } else { t(K::StConnected) }
             }
             RTCPeerConnectionState::Disconnected => t(K::StUnstable),
             // Closed: by the other machine, which noticed the problem first (if not by ourselves)
@@ -690,14 +742,14 @@ impl Core {
         }
     }
 
-    async fn start_host(&mut self, n: u64, peer: String, link: Link, token: Arc<Mutex<Option<String>>>) -> anyhow::Result<Session> {
+    async fn start_host(&mut self, n: u64, peer: String, link: Link, token: Arc<Mutex<Option<String>>>, relay: Vec<RTCIceServer>) -> anyhow::Result<Session> {
         let peer_v = link.peer_v;
-        let pc = new_peer().await?;
+        let pc = new_peer(relay).await?;
         let stop = Arc::new(AtomicBool::new(false));
         let keyframe = Arc::new(AtomicBool::new(true));
         self.watch_state(&pc, n);
 
-        let pictures = HostStream::new();
+        let pictures = HostStream::new(self.shared.relayed.clone());
         // Channel receiving input events from the viewer
         let input_dc = pc.create_data_channel("input", Some(ordered())).await?;
         let injector = {
@@ -823,9 +875,9 @@ impl Core {
         Ok(Session { n, role: Role::Host, peer, link, offer: local.sdp, token, live: false, was_live: false, lost_at: None, pc, stop, input_dc: Arc::new(Mutex::new(Some(input_dc))), clip: Arc::new(Mutex::new(Some(clip))) })
     }
 
-    async fn start_viewer(&mut self, n: u64, peer: String, link: Link, token: Arc<Mutex<Option<String>>>) -> anyhow::Result<Session> {
+    async fn start_viewer(&mut self, n: u64, peer: String, link: Link, token: Arc<Mutex<Option<String>>>, relay: Vec<RTCIceServer>) -> anyhow::Result<Session> {
         let peer_v = link.peer_v;
-        let pc = new_peer().await?;
+        let pc = new_peer(relay).await?;
         let stop = Arc::new(AtomicBool::new(false));
         let input_slot: Arc<Mutex<Option<Arc<RTCDataChannel>>>> = Arc::new(Mutex::new(None));
         self.watch_state(&pc, n);
@@ -921,7 +973,11 @@ impl Core {
                     *cslot.lock().unwrap() = Some(clipboard::attach(dc, rt.clone(), cstop.clone(), Arc::new(|| true), None));
                 }
                 // This computer asks its user about each file
-                "files" => control_shared.files.attach(dc, rt.clone(), cstop.clone(), || None, || files::Policy::Ask),
+                "files" => {
+                    let relayed = control_shared.relayed.clone();
+                    let limit = move || relayed.load(Ordering::Relaxed).then_some(stream::RELAY_RATE);
+                    control_shared.files.attach(dc, rt.clone(), cstop.clone(), limit, || files::Policy::Ask)
+                }
                 "reports" => *reports_slot.lock().unwrap() = Some(dc),
                 _ => {}
             }
@@ -1022,6 +1078,12 @@ impl Core {
                     self.emit(CoreEvent::ConnectError(t(K::Timeout).into()));
                 }
             }
+            Internal::RelayTimeout(n) => {
+                if let Some(a) = self.admitted.take_if(|a| a.n == n) {
+                    log::warn!("the server has not named a relay");
+                    self.begin(a, Vec::new()).await;
+                }
+            }
             Internal::AskTimeout(n) => {
                 if self.ask.as_ref().is_some_and(|a| a.n == n) {
                     self.decline("no_answer", K::NoAnswer);
@@ -1035,6 +1097,7 @@ impl Core {
         self.out = None;
         self.handshakes.clear();
         self.knock = None;
+        self.admitted = None;
         if self.ask.take().is_some() {
             self.emit(CoreEvent::AskGone); // the server has forgotten the request
         }
@@ -1108,7 +1171,26 @@ fn ordered() -> RTCDataChannelInit {
     RTCDataChannelInit { ordered: Some(true), ..Default::default() }
 }
 
-async fn new_peer() -> anyhow::Result<Arc<RTCPeerConnection>> {
+/// The relay (TURN) servers in a message. Anything the WebRTC library cannot use is left out: it only speaks UDP
+/// with them, and a single address it does not understand would make the whole connection fail.
+fn relay_servers(msg: &Value) -> Vec<RTCIceServer> {
+    let usable = |u: &&str| u.starts_with("turn:") && !u.ends_with("=tcp") && u.len() < 256;
+    let text = |v: &Value| v.as_str().unwrap_or("").to_string();
+    let list = msg["relay"].as_array().into_iter().flatten().map(|s| RTCIceServer {
+        urls: s["urls"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(usable).take(2).map(String::from).collect(),
+        username: text(&s["username"]),
+        credential: text(&s["credential"]),
+    });
+    list.filter(|s| !s.urls.is_empty() && !s.username.is_empty() && !s.credential.is_empty()).take(2).collect()
+}
+
+async fn is_relayed(pc: &RTCPeerConnection) -> bool {
+    let pair = pc.sctp().transport().ice_transport().get_selected_candidate_pair().await;
+    // Its fields are private, but its text names the type of both ends: host, srflx, prflx or relay
+    pair.is_some_and(|p| p.to_string().contains(" relay "))
+}
+
+async fn new_peer(relay: Vec<RTCIceServer>) -> anyhow::Result<Arc<RTCPeerConnection>> {
     let mut m = MediaEngine::default();
     m.register_default_codecs()?;
     let registry = register_default_interceptors(Registry::new(), &mut m)?;
@@ -1125,13 +1207,18 @@ async fn new_peer() -> anyhow::Result<Arc<RTCPeerConnection>> {
         settings.set_ip_filter(Box::new(move |ip| ip == ours));
     }
     let api = APIBuilder::new().with_setting_engine(settings).with_media_engine(m).with_interceptor_registry(registry).build();
-    let cfg = RTCConfiguration {
-        ice_servers: vec![RTCIceServer {
-            urls: vec!["stun:stun.l.google.com:19302".into(), "stun:stun1.l.google.com:19302".into()],
-            ..Default::default()
-        }],
+    let mut ice_servers = vec![RTCIceServer {
+        urls: vec!["stun:stun.l.google.com:19302".into(), "stun:stun1.l.google.com:19302".into()],
         ..Default::default()
-    };
+    }];
+    ice_servers.extend(relay);
+    #[allow(unused_mut)]
+    let mut cfg = RTCConfiguration { ice_servers, ..Default::default() };
+    // As if the two computers could not reach each other directly
+    #[cfg(debug_assertions)]
+    if std::env::var_os("UNIVIEW_RELAY_ONLY").is_some() {
+        cfg.ice_transport_policy = webrtc::peer_connection::policy::ice_transport_policy::RTCIceTransportPolicy::Relay;
+    }
     Ok(Arc::new(api.new_peer_connection(cfg).await?))
 }
 
@@ -1139,7 +1226,8 @@ async fn new_peer() -> anyhow::Result<Arc<RTCPeerConnection>> {
 async fn gather(pc: &Arc<RTCPeerConnection>, desc: RTCSessionDescription) -> anyhow::Result<RTCSessionDescription> {
     let mut done = pc.gathering_complete_promise().await;
     pc.set_local_description(desc).await?;
-    let _ = tokio::time::timeout(Duration::from_secs(5), done.recv()).await;
+    // A server that does not answer must not hold everything up
+    let _ = tokio::time::timeout(Duration::from_secs(3), done.recv()).await;
     pc.local_description().await.ok_or_else(|| anyhow::anyhow!("no local description"))
 }
 
@@ -1163,6 +1251,8 @@ pub async fn run(
         session: None,
         pending_connect: None,
         ask: None,
+        admitted: None,
+        server_relays: false,
         handshakes: Vec::new(),
         knock: None,
         counter: 0,
@@ -1240,6 +1330,17 @@ pub async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn only_usable_relays_are_taken() {
+        let urls = json!(["turns:a:5349?transport=tcp", "turn:a:3478?transport=udp", "turn:a:80?transport=tcp", "turn:a:443", 7]);
+        let msg = json!({"relay": [{"urls": ["stun:a:1"]}, {"urls": urls, "username": "u", "credential": "c"}, {"urls": ["turn:a:1"]}, "x"]});
+        let got = relay_servers(&msg);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].urls, ["turn:a:3478?transport=udp", "turn:a:443"]);
+        assert!(new_peer(got).await.is_ok());
+        assert!(relay_servers(&json!({})).is_empty() && relay_servers(&json!({"relay": "x"})).is_empty());
+    }
 
     #[test]
     fn wrong_passwords_are_counted_per_id() {

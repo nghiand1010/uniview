@@ -6,7 +6,7 @@ A free, open-source remote desktop app in the spirit of TeamViewer/AnyDesk, writ
 - A helper enters the ID and password to view the screen and, if the user allows it, control the mouse and keyboard.
 - The person at the computer is asked first: **Allow control**, **View only** or **Deny** (can be turned off).
 - A banner with a **Disconnect** button is always shown on the controlled computer.
-- Screen (H.264), input and clipboard travel **peer-to-peer** over WebRTC, encrypted with DTLS. The signaling server only pairs the two computers. It never sees the screen, and since 0.4 not the password either.
+- Screen (H.264), input and clipboard travel **peer-to-peer** over WebRTC, encrypted with DTLS. The signaling server only pairs the two computers. It never sees the screen, and since 0.4 not the password either. Computers that cannot reach each other directly can use a relay (TURN) server, which only sees encrypted data.
 
 ## Download
 
@@ -40,6 +40,7 @@ The interface is available in English, Vietnamese, Chinese (Simplified), Japanes
 - Two-way clipboard sync for text and images
 - Typing through the OS input method (e.g. Vietnamese with ibus-unikey / Unikey)
 - A session keeps running when the signaling server is unreachable, and resumes by itself for up to 60 seconds when the connection between the computers breaks (both need 0.4 or later)
+- Goes through a relay server when there is no direct way, and says so; uses at most about 8 Mbps then (both need 0.4 or later, and a signaling server with a relay)
 - New password after each session (can be turned off)
 - Automatic reconnect to the server, keeps the same ID between launches
 
@@ -88,6 +89,7 @@ Useful environment variables for testing:
 - `UNIVIEW_SERVER=ws://localhost:8080` – use a different server
 - `UNIVIEW_PASSWORD=...` – fixed password
 - `UNIVIEW_ANSWER=control|view|deny` – answer connection requests automatically (debug builds only)
+- `UNIVIEW_RELAY_ONLY=1` – connect only through a relay (debug builds only)
 - `UNIVIEW_FAKE_SCREEN=1` – pretend to have twice as many monitors; `UNIVIEW_NO_INJECT=1` – log input instead of performing it (debug builds only)
 - `RUST_LOG=info` – enable logging
 
@@ -110,17 +112,65 @@ another path). Keep this file: without it, IDs are no longer reserved for their 
 per IP address and trusts `X-Forwarded-For` / `CF-Connecting-IP` only for connections from localhost, so a reverse
 proxy or tunnel must run on the same machine (with Docker, use `--network host`); otherwise all users share one limit.
 
-The protocol (WebSocket, JSON): `register {id, key}` → `registered {id}`; `connect {to, password}` → `connect-request`;
+### Relay (TURN)
+
+Some networks do not let two computers connect directly. For these, the signaling server can hand out access to a TURN
+server, for 4 hours at a time and only to two computers that have just accepted each other. Without this setup everything
+else works as before. The app talks to TURN over UDP only, so networks that block UDP altogether remain out of reach.
+
+**Cloudflare** (with `server-worker`): 1,000 GB a month are free, then $0.05 per GB. Cloudflare has no spending limit for
+TURN, so the Worker measures the traffic and stops handing out access at 900 GB in 31 days (`TURN_LIMIT_GB` in
+`wrangler.toml`). Sessions already running go on for up to 4 hours, so the traffic can end up somewhat higher.
+
+1. In the Cloudflare dashboard, create a TURN key under *Realtime*. This gives a key ID and a secret.
+2. Create an API token with only the permission *Account Analytics: Read*, for measuring the traffic.
+3. Store them, and the account ID, as secrets of the Worker (each command asks for the value), then deploy:
+
+```powershell
+cd server-worker
+npx wrangler secret put TURN_KEY_ID
+npx wrangler secret put TURN_KEY_API_TOKEN
+npx wrangler secret put ACCOUNT_ID
+npx wrangler secret put ANALYTICS_TOKEN
+npx wrangler deploy
+```
+
+Opening the server's address in a browser then shows `relay: ready`. If it says that the traffic cannot be measured,
+check the account ID and the API token; nothing is relayed until that works.
+
+**coturn** (with `uniview-server`): use these settings in `turnserver.conf`, and limit its bandwidth there too.
+
+```
+use-auth-secret
+static-auth-secret=<a long random text>
+realm=turn.example.com
+no-multicast-peers
+denied-peer-ip=10.0.0.0-10.255.255.255
+denied-peer-ip=172.16.0.0-172.31.255.255
+denied-peer-ip=192.168.0.0-192.168.255.255
+```
+
+Then start the signaling server with `UNIVIEW_TURN=turn:turn.example.com:3478` and `UNIVIEW_TURN_SECRET=<the same text>`.
+
+### Protocol
+
+WebSocket, JSON: `register {id, key}` → `registered {id}`; `connect {to, password}` → `connect-request`;
 `connect-response {to, ok, code}` pairs the two peers if it answers a `connect` from the last 60 seconds; `signal {to, data}` is relayed only between paired peers; `bye`.
 `bye {lost: true}` means that the peer only lost its connection to the server. `v` in `connect` and `connect-response` is
 the version of the app's protocol (1 since 0.4, absent before); the server just relays it.
 `key` is a random secret created by the app; the server stores only its SHA-256 and gives an owned ID only to the
 holder of its key. Limits per IP and minute: 30 `register`, 20 `connect`, 5 wrong passwords.
 
+With a relay, `registered` has `relay: true`. After a successful `connect-response` between two apps with `v` 1 or higher,
+the caller finds the TURN servers in its `relay` field and the controlled computer gets them as `relay {to, relay}`, for
+which it waits before sending its offer. The list is empty when nothing may be relayed right now.
+
 The `password` and `code` fields carry the SPAKE2 exchange described in [auth.rs](native/src/auth.rs), so a server must
 relay at least 64 characters of both. `server-worker/test/evil-server.mjs` is a server that attacks its users, for testing.
 
 `node server-worker/test/signaling.mjs ws://localhost:8080` checks a running server (about 70 seconds).
+`node server-worker/test/turn.mjs` checks the Worker's relay rules against a made-up Cloudflare API, and
+`cargo run --example turn` in `native` is a small TURN server for trying out the app.
 
 ## Platform notes
 
@@ -130,7 +180,7 @@ relay at least 64 characters of both. `server-worker/test/evil-server.mjs` is a 
 
 ## Roadmap
 
-- TURN server for restrictive networks (only STUN for now)
+- Relay over TCP/TLS for networks that block UDP
 - Two-pane file browser, chat, audio
 - All monitors at once
 - Unattended access (fixed password, start on boot)
@@ -156,9 +206,12 @@ to work:
 
 - At startup it downloads [server.json](server.json) from GitHub to find the signaling server, then keeps a
   WebSocket connection to that server (currently Cloudflare Workers). The server sees the computer's ID, its IP
-  address, and connection requests (including the password typed by the person connecting, which is forwarded to
-  the target computer for checking). It stores, for each ID, a SHA-256 hash of the secret key that reserves the ID
+  address, and connection requests (including the password typed by the person connecting if one of the two computers
+  runs a version before 0.4). It stores, for each ID, a SHA-256 hash of the secret key that reserves the ID
   for its computer, and, for a short time, IP addresses for limiting the number of attempts.
 - Screen images, keyboard/mouse input and clipboard contents are exchanged **only** during a session that the user
   accepted (by sharing their ID and password and, unless they turned the question off, allowing the connection), directly between the two computers. Public STUN servers
   (stun.l.google.com) are used to discover network addresses for this connection.
+- If the signaling server offers a relay (Cloudflare TURN for the server above), both computers contact it when a session
+  starts. If they cannot reach each other directly, the session's data passes through it, still encrypted between the two
+  computers. The relay sees their IP addresses and the amount of data, not the contents.

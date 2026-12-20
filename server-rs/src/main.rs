@@ -7,8 +7,13 @@
 //!       PORT=8098 uniview-server   (or: uniview-server 8098)
 //! ID ownership (id -> SHA-256 of the owner's key) is kept in uniview-ids.json in the working
 //! directory; set UNIVIEW_DATA to use another path.
+//!
+//! For machines that cannot reach each other directly, a TURN server such as coturn can relay (encrypted) data:
+//!       UNIVIEW_TURN=turn:turn.example.com:3478  UNIVIEW_TURN_SECRET=<static-auth-secret of coturn>
 
+use base64::Engine;
 use futures_util::{SinkExt, StreamExt};
+use hmac::{KeyInit, Mac};
 use rand::Rng;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -16,7 +21,7 @@ use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
 use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
@@ -37,9 +42,39 @@ const MAX_REGISTER: u32 = 30;
 const MAX_CONNECT: u32 = 20;
 const MAX_BAD_PASSWORD: u32 = 5;
 
+/// How long relay credentials work. A longer session reconnects by itself and gets new ones.
+const RELAY_TTL: Duration = Duration::from_secs(4 * 3600);
+
 struct Client {
     tx: UnboundedSender<Message>,
     conn: u64,
+    /// Protocol version of the app
+    v: u64,
+}
+
+/// A TURN server that accepts credentials made from a shared secret ("TURN REST API")
+struct Turn {
+    urls: Vec<String>,
+    secret: String,
+}
+
+impl Turn {
+    fn from_env() -> std::io::Result<Option<Self>> {
+        let var = |name| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
+        match (var("UNIVIEW_TURN"), var("UNIVIEW_TURN_SECRET")) {
+            (None, None) => Ok(None),
+            (Some(urls), Some(secret)) => Ok(Some(Self { urls: urls.split(',').map(|u| u.trim().into()).collect(), secret })),
+            _ => Err(std::io::Error::other("UNIVIEW_TURN and UNIVIEW_TURN_SECRET must be set together")),
+        }
+    }
+
+    fn credentials(&self, now: Duration) -> Value {
+        let username = (now + RELAY_TTL).as_secs().to_string();
+        let mut mac = hmac::Hmac::<sha1::Sha1>::new_from_slice(self.secret.as_bytes()).expect("any length");
+        mac.update(username.as_bytes());
+        let credential = base64::engine::general_purpose::STANDARD.encode(mac.finalize().into_bytes());
+        json!([{"urls": self.urls, "username": username, "credential": credential}])
+    }
 }
 
 /// A "connect" forwarded to the controlled machine and still waiting for its "connect-response".
@@ -73,6 +108,7 @@ struct State {
     /// (limit, ip) -> (count, start of the window)
     rates: HashMap<(Limit, String), (u32, Instant)>,
     next_conn: u64,
+    turn: Option<Turn>,
 }
 
 type Shared = Arc<Mutex<State>>;
@@ -267,7 +303,9 @@ async fn main() -> std::io::Result<()> {
     let owners = load_owners(&data)
         .map_err(|e| std::io::Error::other(format!("cannot read {}: {e}", data.display())))?;
     println!("{} owned IDs in {}", owners.len(), data.display());
-    let state: Shared = Arc::new(Mutex::new(State { owners, ..Default::default() }));
+    let turn = Turn::from_env()?;
+    println!("relay: {}", turn.as_ref().map_or("off".into(), |t| t.urls.join(", ")));
+    let state: Shared = Arc::new(Mutex::new(State { owners, turn, ..Default::default() }));
     tokio::spawn(housekeeping(state.clone(), data));
     loop {
         let (stream, peer) = listener.accept().await?;
@@ -407,8 +445,12 @@ fn on_message(state: &Shared, tx: &UnboundedSender<Message>, conn: u64, ip: &str
                 let _ = old.tx.send(Message::Close(None));
             }
         }
-        st.clients.insert(id.clone(), Client { tx: tx.clone(), conn });
-        st.send(&id, json!({"type": "registered", "id": id}));
+        st.clients.insert(id.clone(), Client { tx: tx.clone(), conn, v: version(&msg) });
+        let mut reply = json!({"type": "registered", "id": id});
+        if st.turn.is_some() {
+            reply["relay"] = true.into();
+        }
+        st.send(&id, reply);
         log(format!("{id} registered (online {})", st.clients.len()));
         *my_id = Some(id);
         return;
@@ -484,6 +526,13 @@ fn on_message(state: &Shared, tx: &UnboundedSender<Message>, conn: u64, ip: &str
             if let Some(r) = msg.get("reason") {
                 reply["reason"] = r.clone();
             }
+            // Only if both understand it
+            let both = ok && version(&msg) >= 1 && st.clients[&to].v >= 1;
+            if let Some(turn) = st.turn.as_ref().filter(|_| both) {
+                let relay = turn.credentials(SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default());
+                st.send(&me, json!({"type": "relay", "to": to, "relay": relay}));
+                reply["relay"] = relay;
+            }
             st.send(&to, reply);
         }
         // WebRTC signals are only relayed between 2 paired machines
@@ -539,6 +588,15 @@ mod tests {
         assert_eq!(k("2001:db8:1:2::1"), k("2001:db8:1:2:ffff::9"));
         assert_ne!(k("2001:db8:1:2::1"), k("2001:db8:1:3::1"));
         assert_eq!(k("::ffff:192.0.2.1"), "192.0.2.1");
+    }
+
+    #[test]
+    fn relay_credentials_follow_the_turn_rest_api() {
+        let turn = Turn { urls: vec!["turn:a:3478".into()], secret: "north".into() };
+        let c = turn.credentials(Duration::from_secs(1_433_895_918 - 4 * 3600));
+        // openssl dgst -sha1 -hmac north -binary | base64
+        assert_eq!(c[0]["username"], "1433895918");
+        assert_eq!(c[0]["credential"], "3dkl8uIBelQlraT8v9eCSJTyt+U=");
     }
 
     #[test]

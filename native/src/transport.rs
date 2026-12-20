@@ -233,6 +233,8 @@ impl Sender {
 
 /// What the network can take, judged by the viewer's reports
 pub struct Estimate {
+    /// Never go faster than this
+    pub most: f64,
     /// Bits per second
     pub rate: f64,
     /// Share of packets lost lately, 0 to 1
@@ -255,6 +257,7 @@ pub struct Estimate {
 impl Estimate {
     fn new() -> Self {
         Self {
+            most: f64::MAX,
             rate: START_RATE,
             loss: 0.0,
             rtt: 50_000,
@@ -341,6 +344,7 @@ impl Estimate {
             };
             self.rate = (self.rate * step).min(most.max(self.rate)).min(MAX_RATE);
         }
+        self.rate = self.rate.min(self.most);
     }
 }
 
