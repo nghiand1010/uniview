@@ -40,6 +40,30 @@ pub fn save_id(id: &str) {
     write("id", id);
 }
 
+/// Secret proving that this machine owns its ID. Created on first use.
+/// None if it cannot be saved: reserving an ID with a key that is lost on exit would lock us out of it.
+pub fn load_or_create_key() -> Option<String> {
+    let valid = |s: &String| s.len() == 64 && s.chars().all(|c| c.is_ascii_hexdigit());
+    if let Some(k) = read("key").filter(valid) {
+        return Some(k);
+    }
+    let bytes: [u8; 32] = rand::random();
+    let key: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    let path = dir()?.join("key");
+    write_private(&path, &key).ok()?;
+    read("key").filter(valid)
+}
+
+/// Write a file that only the current user can read (on Windows the profile folder already ensures that).
+fn write_private(path: &std::path::Path, value: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+    o.open(path)?.write_all(value.as_bytes())
+}
+
 /// Server entered manually by the user (override); empty = automatic.
 pub fn load_server_override() -> String {
     std::env::var("UNIVIEW_SERVER").ok().or_else(|| read("server")).unwrap_or_default()

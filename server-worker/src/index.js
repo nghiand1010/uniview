@@ -3,9 +3,41 @@
 // All machines connect to ONE Durable Object ("global") so they can find each other.
 // Uses WebSocket Hibernation: when there are no messages, the Durable Object sleeps and is not billed for run time.
 // Per-connection info (id, peer) is stored in the socket's "attachment" so it survives hibernation.
+// ID owners, unanswered connection requests and rate limits are in the Durable Object's SQLite storage,
+// so that waiting for the object to hibernate does not reset them.
 import { DurableObject } from "cloudflare:workers";
 
 const MAX_MSG = 64 * 1024;
+// A "connect" that has not been answered is forgotten after this long
+const PENDING_TTL = 60_000;
+// Per-IP limits, counted over RATE_WINDOW
+const RATE_WINDOW = 60_000;
+const MAX_REGISTER = 30;
+const MAX_CONNECT = 20;
+const MAX_BAD_PASSWORD = 5;
+
+// Rate-limit key: the address itself for IPv4, the /64 network for IPv6 (one user usually has a whole /64)
+export function ipKey(ip) {
+  if (!ip.includes(":")) return ip;
+  const v4 = ip.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/i);
+  if (v4) return v4[1];
+  const [head, tail] = ip.toLowerCase().split("::");
+  const h = head ? head.split(":") : [];
+  const t = tail ? tail.split(":") : [];
+  const groups = tail === undefined ? h : [...h, ...Array(Math.max(0, 8 - h.length - t.length)).fill("0"), ...t];
+  return groups.slice(0, 4).map((g) => parseInt(g, 16).toString(16)).join(":") + "::/64";
+}
+
+async function sha256Hex(s) {
+  const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s));
+  return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+// Versions before 0.3.0 send no code, only a Vietnamese reason
+function isBadPassword(code, reason) {
+  if (code !== undefined) return code === "bad_password";
+  return typeof reason === "string" && reason.toLowerCase().includes("sai mật khẩu");
+}
 
 export default {
   async fetch(request, env) {
@@ -15,6 +47,22 @@ export default {
 };
 
 export class Hub extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    this.sql = ctx.storage.sql;
+    this.lastSweep = 0;
+    // owners: id -> SHA-256 of the owner's key.
+    // pending: "connect" forwarded to the controlled machine, waiting for its "connect-response".
+    //   live = 0: superseded, can no longer create a pair, but a wrong password still counts.
+    this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS owners (id TEXT PRIMARY KEY, hash TEXT NOT NULL) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS pending (
+        n INTEGER PRIMARY KEY AUTOINCREMENT, from_id TEXT, from_conn TEXT, to_id TEXT, to_conn TEXT,
+        ip TEXT, at INTEGER, live INTEGER);
+      CREATE TABLE IF NOT EXISTS rates (k TEXT PRIMARY KEY, n INTEGER, start INTEGER) WITHOUT ROWID;
+    `);
+  }
+
   async fetch(request) {
     if ((request.headers.get("Upgrade") || "").toLowerCase() !== "websocket") {
       const online = this.ctx.getWebSockets().filter((ws) => this.att(ws).id).length;
@@ -24,7 +72,9 @@ export class Hub extends DurableObject {
     }
     const [client, server] = Object.values(new WebSocketPair());
     this.ctx.acceptWebSocket(server);
-    server.serializeAttachment({ id: null, partner: null });
+    // Cloudflare sets CF-Connecting-IP itself; clients cannot forge it
+    const ip = ipKey(request.headers.get("CF-Connecting-IP") || "unknown");
+    server.serializeAttachment({ id: null, partner: null, conn: crypto.randomUUID(), ip });
     return new Response(null, { status: 101, webSocket: client });
   }
 
@@ -47,8 +97,54 @@ export class Hub extends DurableObject {
     for (;;) {
       const n = 100000000 + (crypto.getRandomValues(new Uint32Array(1))[0] % 900000000);
       const id = String(n);
-      if (!this.find(id)) return id;
+      if (!this.find(id) && !this.owner(id)) return id;
     }
+  }
+  owner(id) {
+    return this.sql.exec("SELECT hash FROM owners WHERE id = ?", id).toArray()[0]?.hash;
+  }
+  // Choose the ID for a registration. An owned ID is only given to the holder of its key.
+  assignId(wanted, keyHash) {
+    const owner = wanted && this.owner(wanted);
+    if (owner && owner === keyHash) return wanted;
+    const id = wanted && !owner && !this.find(wanted) ? wanted : this.randomId();
+    if (keyHash) this.sql.exec("INSERT INTO owners (id, hash) VALUES (?, ?)", id, keyHash);
+    return id;
+  }
+
+  count(limit, ip) {
+    const row = this.sql.exec("SELECT n, start FROM rates WHERE k = ?", `${limit} ${ip}`).toArray()[0];
+    return row && Date.now() - row.start < RATE_WINDOW ? row.n : 0;
+  }
+  hit(limit, ip) {
+    const now = Date.now();
+    this.sql.exec(
+      `INSERT INTO rates (k, n, start) VALUES (?1, 1, ?2) ON CONFLICT (k) DO UPDATE SET
+         n = CASE WHEN start > ?3 THEN n + 1 ELSE 1 END, start = CASE WHEN start > ?3 THEN start ELSE ?2 END`,
+      `${limit} ${ip}`, now, now - RATE_WINDOW,
+    );
+  }
+  // Why this IP may not connect right now: [code, reason], or null if it may
+  connectRefusal(ip) {
+    const bad = this.count("bad_password", ip);
+    if (bad >= MAX_BAD_PASSWORD) return ["locked", "Sai mật khẩu quá nhiều lần, thử lại sau 1 phút"];
+    // Unanswered attempts may all turn out to be wrong passwords: without counting them, a burst
+    // sent before the first answer comes back would get past the limit.
+    const waiting = this.sql
+      .exec("SELECT COUNT(*) AS n FROM pending WHERE ip = ? AND at > ?", ip, Date.now() - PENDING_TTL)
+      .one().n;
+    if (bad + waiting >= MAX_BAD_PASSWORD || this.count("connect", ip) >= MAX_CONNECT) {
+      return ["rate_limited", "Thao tác quá nhanh, thử lại sau 1 phút"];
+    }
+    return null;
+  }
+  // Drop expired rows, at most once per window
+  sweep() {
+    const now = Date.now();
+    if (now - this.lastSweep < RATE_WINDOW) return;
+    this.lastSweep = now;
+    this.sql.exec("DELETE FROM pending WHERE at <= ?", now - PENDING_TTL);
+    this.sql.exec("DELETE FROM rates WHERE start <= ?", now - RATE_WINDOW);
   }
   // Unpair and send "bye" to the peer
   unpair(ws) {
@@ -71,40 +167,90 @@ export class Hub extends DurableObject {
       return;
     }
     if (!msg || typeof msg !== "object") return;
-    const me = this.att(ws);
+    this.sweep();
 
     if (msg.type === "register") {
-      if (me.id) return;
+      // Older clients send no key: they get an ID as before, but it is not reserved for them
+      const hasKey = typeof msg.key === "string" && msg.key.length >= 16 && msg.key.length <= 256;
+      const keyHash = hasKey ? await sha256Hex(msg.key) : null;
+      // No await below this line, so two registrations cannot interleave
+      const me = this.att(ws);
+      if (me.id || me.replaced || ws.readyState !== WebSocket.OPEN) return;
+      if (this.count("register", me.ip) >= MAX_REGISTER) {
+        this.send(ws, { type: "error", code: "rate_limited" });
+        ws.close(4029, "rate_limited");
+        return;
+      }
+      this.hit("register", me.ip);
       const wanted = typeof msg.id === "string" && /^\d{9}$/.test(msg.id) ? msg.id : null;
-      const id = wanted && !this.find(wanted) ? wanted : this.randomId();
+      const id = this.assignId(wanted, keyHash);
+      const old = this.find(id);
+      if (old) {
+        // Right key, but an older connection still holds the ID: replace it
+        this.unpair(old);
+        this.setAtt(old, { id: null, replaced: true });
+        this.send(old, { type: "error", code: "replaced" });
+        try {
+          old.close(4001, "replaced");
+        } catch {}
+      }
       this.setAtt(ws, { id });
       this.send(ws, { type: "registered", id });
       return;
     }
+    const me = this.att(ws);
     if (!me.id) return;
     const to = typeof msg.to === "string" ? msg.to : "";
     const target = to && to !== me.id ? this.find(to) : null;
 
     switch (msg.type) {
       // Controller requests a connection -> forward the password for the controlled machine to verify itself
-      case "connect":
+      case "connect": {
+        const refusal = this.connectRefusal(me.ip);
+        if (refusal) {
+          const [code, reason] = refusal;
+          this.send(ws, { type: "connect-response", from: to, ok: false, code, reason });
+          return;
+        }
+        this.hit("connect", me.ip); // also slows down scanning for IDs that are online
         if (!target) {
           this.send(ws, { type: "connect-response", from: to, ok: false, code: "offline", reason: "ID không tồn tại hoặc đang offline" });
           return;
         }
+        // A machine waits for one answer at a time: earlier requests to others can no longer pair
+        this.sql.exec("UPDATE pending SET live = 0 WHERE from_conn = ? AND to_id <> ? AND live = 1", me.conn, to);
+        this.sql.exec(
+          "INSERT INTO pending (from_id, from_conn, to_id, to_conn, ip, at, live) VALUES (?, ?, ?, ?, ?, ?, 1)",
+          me.id, me.conn, to, this.att(target).conn, me.ip, Date.now(),
+        );
         this.send(target, { type: "connect-request", from: me.id, password: String(msg.password ?? "").slice(0, 64) });
         break;
-      // Controlled machine replies; if it accepts, record the pair
+      }
+      // Controlled machine replies; only valid as the answer to a "connect" we forwarded to it
       case "connect-response": {
-        if (!target) return;
+        const req = this.sql
+          .exec(
+            "SELECT * FROM pending WHERE from_id = ? AND to_conn = ? AND at > ? ORDER BY n LIMIT 1",
+            to, me.conn, Date.now() - PENDING_TTL,
+          )
+          .toArray()[0];
+        if (!req) return;
+        this.sql.exec("DELETE FROM pending WHERE n = ?", req.n);
         const ok = msg.ok === true;
+        const code = typeof msg.code === "string" ? msg.code.slice(0, 64) : undefined;
+        // Counts even if the caller has already left
+        if (!ok && isBadPassword(code, msg.reason)) this.hit("bad_password", req.ip);
+        if (!req.live || !target || this.att(target).conn !== req.from_conn) return;
         if (ok) {
           this.unpair(ws);
           this.unpair(target);
+          // Neither side is waiting for another answer any more
+          this.sql.exec("UPDATE pending SET live = 0 WHERE from_conn IN (?, ?) AND live = 1", me.conn, req.from_conn);
           this.setAtt(ws, { partner: to });
           this.setAtt(target, { partner: me.id });
         }
         const reply = { type: "connect-response", from: me.id, ok };
+        if (code !== undefined) reply.code = code;
         if (msg.reason !== undefined) reply.reason = msg.reason;
         this.send(target, reply);
         break;
@@ -119,6 +265,7 @@ export class Hub extends DurableObject {
     }
   }
 
+  // A replaced connection no longer has an ID or a partner, so closing it does not affect the new one
   async webSocketClose(ws) {
     this.unpair(ws);
     this.setAtt(ws, { id: null });

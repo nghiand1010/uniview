@@ -112,6 +112,7 @@ pub fn reason_for_code(code: &str) -> Option<&'static str> {
         "locked" => K::Locked,
         "bad_password" => K::BadPassword,
         "offline" => K::Offline,
+        "rate_limited" => K::RateLimited,
         _ => return None,
     }))
 }
@@ -127,6 +128,8 @@ pub enum K {
     Locked,
     BadPassword,
     Offline,
+    RateLimited,
+    Replaced,
     StConnecting,
     StConnected,
     StUnstable,
@@ -189,6 +192,8 @@ fn row(k: K) -> [&'static str; 11] {
         K::Locked => ["Too many wrong passwords, try again in 1 minute", "Sai mật khẩu quá nhiều lần, thử lại sau 1 phút", "密码错误次数过多，请 1 分钟后再试", "パスワードの誤りが多すぎます。1 分後に再試行してください", "비밀번호 오류가 너무 많습니다. 1분 후 다시 시도하세요", "Demasiadas contraseñas incorrectas, inténtalo de nuevo en 1 minuto", "Trop de mots de passe incorrects, réessayez dans 1 minute", "Zu viele falsche Passwörter, bitte in 1 Minute erneut versuchen", "Muitas senhas incorretas, tente novamente em 1 minuto", "Слишком много неверных паролей, повторите через 1 минуту", "Terlalu banyak kata sandi salah, coba lagi dalam 1 menit"],
         K::BadPassword => ["Wrong password", "Sai mật khẩu", "密码错误", "パスワードが違います", "비밀번호가 틀렸습니다", "Contraseña incorrecta", "Mot de passe incorrect", "Falsches Passwort", "Senha incorreta", "Неверный пароль", "Kata sandi salah"],
         K::Offline => ["ID not found or offline", "ID không tồn tại hoặc đang offline", "ID 不存在或不在线", "ID が存在しないかオフラインです", "ID가 없거나 오프라인입니다", "El ID no existe o está desconectado", "ID introuvable ou hors ligne", "ID existiert nicht oder ist offline", "O ID não existe ou está offline", "ID не найден или не в сети", "ID tidak ditemukan atau sedang offline"],
+        K::RateLimited => ["Too many attempts, try again in 1 minute", "Thao tác quá nhanh, thử lại sau 1 phút", "尝试次数过多，请 1 分钟后再试", "試行回数が多すぎます。1 分後に再試行してください", "시도 횟수가 너무 많습니다. 1분 후 다시 시도하세요", "Demasiados intentos, inténtalo de nuevo en 1 minuto", "Trop de tentatives, réessayez dans 1 minute", "Zu viele Versuche, in 1 Minute erneut versuchen", "Muitas tentativas, tente novamente em 1 minuto", "Слишком много попыток, повторите через 1 минуту", "Terlalu banyak percobaan, coba lagi dalam 1 menit"],
+        K::Replaced => ["This ID is now used by another Uniview window. Close it, then press \"Save and reconnect\" in the server settings", "ID này đang được một cửa sổ Uniview khác sử dụng. Hãy đóng cửa sổ đó rồi bấm \"Lưu và kết nối lại\" trong cài đặt máy chủ", "此 ID 正被另一个 Uniview 窗口使用。请关闭该窗口，然后在服务器设置中点击“保存并重新连接”", "この ID は別の Uniview ウィンドウで使用中です。そのウィンドウを閉じ、サーバー設定の「保存して再接続」を押してください", "이 ID는 다른 Uniview 창에서 사용 중입니다. 그 창을 닫고 서버 설정에서 \"저장 후 다시 연결\"을 누르세요", "Otra ventana de Uniview está usando este ID. Ciérrala y pulsa \"Guardar y reconectar\" en la configuración del servidor", "Cet ID est utilisé par une autre fenêtre Uniview. Fermez-la, puis cliquez sur « Enregistrer et reconnecter » dans les paramètres du serveur", "Diese ID wird von einem anderen Uniview-Fenster verwendet. Schließen Sie es und klicken Sie in den Servereinstellungen auf „Speichern und neu verbinden“", "Este ID está sendo usado por outra janela do Uniview. Feche-a e clique em \"Salvar e reconectar\" nas configurações do servidor", "Этот ID используется другим окном Uniview. Закройте его и нажмите «Сохранить и переподключиться» в настройках сервера", "ID ini sedang dipakai jendela Uniview lain. Tutup jendela itu, lalu tekan \"Simpan dan hubungkan ulang\" di pengaturan server"],
         K::StConnecting => ["Establishing connection…", "Đang thiết lập kết nối…", "正在建立连接…", "接続を確立しています…", "연결 설정 중…", "Estableciendo conexión…", "Établissement de la connexion…", "Verbindung wird aufgebaut…", "Estabelecendo conexão…", "Установка соединения…", "Membuat koneksi…"],
         K::StConnected => ["Connected", "Đã kết nối", "已连接", "接続済み", "연결됨", "Conectado", "Connecté", "Verbunden", "Conectado", "Подключено", "Terhubung"],
         K::StUnstable => ["Connection unstable…", "Kết nối chập chờn…", "连接不稳定…", "接続が不安定です…", "연결이 불안정합니다…", "Conexión inestable…", "Connexion instable…", "Verbindung instabil…", "Conexão instável…", "Нестабильное соединение…", "Koneksi tidak stabil…"],

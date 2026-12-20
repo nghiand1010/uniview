@@ -22,6 +22,9 @@ if (Test-PortBusy $port) {
 }
 
 $env:PORT = "$port"
+# Owners of the IDs, kept between runs (tools\ is not committed)
+New-Item -ItemType Directory -Force "$root\tools" | Out-Null
+$env:UNIVIEW_DATA = "$root\tools\uniview-ids.json"
 # Rust server: tools\uniview-server.exe (download from the Releases page) or build it yourself in server-rs
 $rustServer = @("$root\tools\uniview-server.exe", "$root\server-rs\target\release\uniview-server.exe") |
   Where-Object { Test-Path $_ } | Select-Object -First 1

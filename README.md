@@ -25,7 +25,7 @@ The interface is available in English, Vietnamese, Chinese (Simplified), Japanes
 
 ## Features
 
-- ID + password, 1-minute lockout after 5 wrong passwords
+- ID + password, 1-minute lockout after 5 wrong passwords (per connecting computer)
 - Screen viewing at ~25 fps (H.264 with SIMD), fit-to-window and full screen
 - Mouse (left/right/middle, wheel) and keyboard control; view-only mode
 - Two-way clipboard sync for text and images
@@ -80,12 +80,21 @@ cd server-worker; npm install; npx wrangler login; npx wrangler deploy
 **Self-hosted** (VPS, LAN):
 ```bash
 uniview-server 8080                      # binary from the Releases page
-docker build -t uniview-server ./server-rs && docker run -d --restart=always -p 8080:8080 uniview-server
+docker build -t uniview-server ./server-rs && docker run -d --restart=always -p 8080:8080 -v uniview-data:/data uniview-server
 ```
 Then point `server.json` at the new address (`wss://...`) and every app switches over automatically.
 
-The protocol (WebSocket, JSON): `register` → `registered {id}`; `connect {to, password}` → `connect-request`;
-`connect-response {to, ok}` pairs the two peers; `signal {to, data}` is relayed only between paired peers; `bye`.
+`uniview-server` keeps the owners of the IDs in `uniview-ids.json` in the working directory (`UNIVIEW_DATA` sets
+another path). Keep this file: without it, IDs are no longer reserved for their machines. The server applies limits
+per IP address and trusts `X-Forwarded-For` / `CF-Connecting-IP` only for connections from localhost, so a reverse
+proxy or tunnel must run on the same machine (with Docker, use `--network host`); otherwise all users share one limit.
+
+The protocol (WebSocket, JSON): `register {id, key}` → `registered {id}`; `connect {to, password}` → `connect-request`;
+`connect-response {to, ok, code}` pairs the two peers if it answers a `connect` from the last 60 seconds; `signal {to, data}` is relayed only between paired peers; `bye`.
+`key` is a random secret created by the app; the server stores only its SHA-256 and gives an owned ID only to the
+holder of its key. Limits per IP and minute: 30 `register`, 20 `connect`, 5 wrong passwords.
+
+`node server-worker/test/signaling.mjs ws://localhost:8080` checks a running server (about 70 seconds).
 
 ## Platform notes
 
@@ -123,7 +132,8 @@ to work:
 - At startup it downloads [server.json](server.json) from GitHub to find the signaling server, then keeps a
   WebSocket connection to that server (currently Cloudflare Workers). The server sees the computer's ID, its IP
   address, and connection requests (including the password typed by the person connecting, which is forwarded to
-  the target computer for checking). Nothing is stored.
+  the target computer for checking). It stores, for each ID, a SHA-256 hash of the secret key that reserves the ID
+  for its computer, and, for a short time, IP addresses for limiting the number of attempts.
 - Screen images, keyboard/mouse input and clipboard contents are exchanged **only** during a session that the user
   accepted (by sharing their ID and password), directly between the two computers. Public STUN servers
   (stun.l.google.com) are used to discover network addresses for this connection.
