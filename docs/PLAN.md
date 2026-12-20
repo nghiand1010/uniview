@@ -14,8 +14,8 @@ chạy theo phần quản trị doanh nghiệp của TeamViewer.
 
 | Bản | Mục tiêu | Nội dung chính |
 |---|---|---|
-| 0.4 | Kết nối được, không rớt, nhanh và nét | Giữ phiên khi mất máy chủ, tự nối lại, hộp thoại Cho phép, đường truyền hình mới, GPU, chọn màn hình, bảng phím, truyền tệp, TURN, ký số |
-| 0.5 | An toàn và đủ dùng để hỗ trợ | Mật khẩu không qua máy chủ, duyệt tệp hai bên, chat, tự cập nhật |
+| 0.4 | Kết nối được, không rớt, nhanh và nét | Giữ phiên khi mất máy chủ, tự nối lại, hộp thoại Cho phép, đường truyền hình mới, GPU, chọn màn hình, bảng phím, truyền tệp, mật khẩu không qua máy chủ, TURN, ký số |
+| 0.5 | An toàn và đủ dùng để hỗ trợ | Duyệt tệp hai bên, chat, tự cập nhật |
 | 0.6 | Không cần người ngồi máy | Âm thanh, dịch vụ, sổ địa chỉ |
 | 0.7 trở đi | Thêm nền tảng | Wayland, Android, iOS |
 
@@ -27,7 +27,7 @@ chạy theo phần quản trị doanh nghiệp của TeamViewer.
 | Đổi mật khẩu sau mỗi phiên | 1 | P0 | Nhỏ | |
 | Ký số bản Windows | 1 | P0 | Nhỏ | Hồ sơ SignPath |
 | Notarize bản macOS | 1 | P1 | Nhỏ | Tài khoản Apple Developer |
-| Xác thực không để lộ mật khẩu | 2 | P0 | Vừa | Phiên bản giao thức |
+| Xác thực không để lộ mật khẩu (đã làm, chuyển lên 0.4) | 1 | P0 | Vừa | |
 | Chọn màn hình (đã làm, chuyển lên 0.4) | 1 | P0 | Vừa | |
 | Bảng phím đầy đủ (phần chính đã làm, chuyển lên 0.4) | 1 | P0 | Vừa | |
 | Truyền tệp (xong bước 1, chuyển lên 0.4) | 1 | P0 | Vừa | |
@@ -213,18 +213,24 @@ Còn lại:
 
 ## Giai đoạn 2 – An toàn và đủ dùng để hỗ trợ (0.5)
 
-### Xác thực không để lộ mật khẩu (P0)
+### Xác thực không để lộ mật khẩu (P0) – đã làm, chuyển lên 0.4
 
-- Dùng giao thức PAKE (SPAKE2 hoặc CPace) giữa hai máy. Máy chủ chỉ chuyển tiếp thông điệp, không biết mật khẩu và không
-  thể dò ngoại tuyến. Băm mật khẩu rồi gửi là không đủ, vì mật khẩu 6 ký tự dò được rất nhanh.
-- Dùng khóa thu được từ PAKE để xác thực dấu vân tay DTLS của cả hai bên. Đây là phần ngăn máy chủ chen vào giữa.
-- Chống dò mật khẩu ở máy được điều khiển vẫn giữ như hiện nay, vì PAKE chỉ chặn dò ngoại tuyến.
-- Chuyển đổi: thêm số phiên bản giao thức, cho chạy song song một thời gian có cảnh báo, rồi bỏ cách cũ. Phải chống việc
-  máy chủ ép hai máy quay về cách cũ.
-- Cùng lúc, thay khóa giữ ID gửi thẳng lên máy chủ bằng cặp khóa Ed25519: máy chủ gửi thử thách, client ký. Khi đó đổi
-  hoặc lộ máy chủ không làm lộ khóa.
-- Nên nhờ một người ngoài rà soát trước khi phát hành.
-- **Xong khi:** có bài kiểm thử cho thấy máy chủ bị sửa đổi không đọc được mật khẩu và không chen được vào phiên.
+- Hai máy chứng minh với nhau là biết mật khẩu bằng SPAKE2 (`native/src/auth.rs`). Máy chủ chỉ chuyển tiếp, không đọc được
+  mật khẩu và không có gì để dò ngoại tuyến. Mỗi lần kết nối, kẻ đứng giữa chỉ đoán được đúng một mật khẩu.
+- Khóa thu được dùng để xác thực mô tả kết nối của cả hai bên, trong đó có dấu vân tay chứng chỉ, nên máy chủ không chen vào
+  giữa được. Nối lại phiên cũng dùng cách này thay cho mã phiên gửi thẳng.
+- Không cần sửa máy chủ: thông điệp đi trong các trường có sẵn, chạy được cả với máy chủ không chuyển số phiên bản.
+- Thêm giới hạn 60 mật khẩu sai mỗi phút cho tất cả ID cộng lại, vì máy chủ có thể bịa ra bao nhiêu ID cũng được. Với mức
+  này, thử hết các mật khẩu mất khoảng 28 năm. Đổi lại, ai gửi liên tục trên 60 lần sai mỗi phút từ nhiều mạng có thể làm
+  máy đó tạm thời không nhận kết nối mới.
+- Bản cũ: khi máy bên kia là 0.3.4, người hỗ trợ được cảnh báo và phải đồng ý trước khi mật khẩu được gửi theo cách cũ. Khi
+  người xin kết nối dùng 0.3.4, hộp thoại Cho phép ghi rõ điều đó. Sẽ bỏ hẳn cách cũ ở một bản sau.
+- Đã thử với ứng dụng thật và máy chủ gian (`server-worker/test/evil-server.mjs`): tráo chứng chỉ ở từng chiều, bỏ bằng
+  chứng, giả vờ đã được chấp nhận, ép về cách cũ. Tất cả đều bị phát hiện, và mật khẩu không xuất hiện ở máy chủ.
+- **Giới hạn:** nếu người dùng vẫn bấm đồng ý khi được cảnh báo về bản cũ thì máy chủ đọc được mật khẩu. Máy chủ vẫn biết ai
+  kết nối với ai và có thể chặn kết nối.
+- **Còn lại:** nhờ một người ngoài rà soát (thư viện `spake2` chưa được kiểm định độc lập); thay khóa giữ ID gửi thẳng lên máy
+  chủ bằng cặp khóa Ed25519, việc này cần sửa cả hai máy chủ.
 
 ### Chọn màn hình (P0) – đã làm
 
