@@ -20,6 +20,45 @@ pub enum Input {
     Keyframe,
 }
 
+/// Version of the messages between the two machines, sent with "connect" and "connect-response".
+/// 1 (since 0.4): `Control` messages, resuming a session, waiting for the user to accept,
+/// and the screen as exact tiles plus video over an RTP track (stream.rs) instead of the "video" channel.
+pub const VERSION: u64 = 1;
+
+/// Session messages, sent over the "input" channel in both directions. Older versions ignore them.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(tag = "t", rename_all = "lowercase")]
+pub enum Control {
+    /// Host -> viewer: secret that lets the viewer come back to this session without the password
+    Session { token: String },
+    /// The user ended the session (works even when the signaling server is unreachable)
+    Bye,
+    /// Host -> viewer: mouse pointer position (0..1) and shape, where it is not part of the picture
+    Cursor { x: f32, y: f32, icon: String },
+    /// Host -> viewer: what encodes the video
+    Info { encoder: String },
+    /// Viewer -> host: prefer sharp moving pictures (true) or fluent ones
+    Quality { sharp: bool },
+    /// Host -> viewer: what the viewer may do, and the host's operating system ("windows", "macos", "linux")
+    Access { control: bool, files: bool, os: String },
+    /// Host -> viewer: the monitors and which one is shown
+    Screens { list: Vec<Screen>, current: u32 },
+    /// Viewer -> host: show this monitor
+    Show { id: u32 },
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+pub struct Screen {
+    pub id: u32,
+    pub name: String,
+    /// Position and size on the host's desktop
+    pub x: i32,
+    pub y: i32,
+    pub w: u32,
+    pub h: u32,
+    pub primary: bool,
+}
+
 pub const CHUNK: usize = 16 * 1024;
 const START: u8 = 0xF0;
 const CONT: u8 = 0xF1;

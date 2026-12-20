@@ -14,9 +14,9 @@ chạy theo phần quản trị doanh nghiệp của TeamViewer.
 
 | Bản | Mục tiêu | Nội dung chính |
 |---|---|---|
-| 0.4 | Kết nối được và không rớt | Giữ phiên khi mất máy chủ, tự nối lại, TURN, hộp thoại Cho phép, ký số |
-| 0.5 | An toàn và đủ dùng để hỗ trợ | Mật khẩu không qua máy chủ, chọn màn hình, bảng phím, truyền tệp, chat, tự cập nhật |
-| 0.6 | Mượt và không cần người ngồi máy | Video RTP, GPU, âm thanh, dịch vụ, sổ địa chỉ |
+| 0.4 | Kết nối được, không rớt, nhanh và nét | Giữ phiên khi mất máy chủ, tự nối lại, hộp thoại Cho phép, đường truyền hình mới, GPU, chọn màn hình, bảng phím, truyền tệp, TURN, ký số |
+| 0.5 | An toàn và đủ dùng để hỗ trợ | Mật khẩu không qua máy chủ, duyệt tệp hai bên, chat, tự cập nhật |
+| 0.6 | Không cần người ngồi máy | Âm thanh, dịch vụ, sổ địa chỉ |
 | 0.7 trở đi | Thêm nền tảng | Wayland, Android, iOS |
 
 | Hạng mục | Giai đoạn | Ưu tiên | Độ lớn | Phụ thuộc |
@@ -28,18 +28,18 @@ chạy theo phần quản trị doanh nghiệp của TeamViewer.
 | Ký số bản Windows | 1 | P0 | Nhỏ | Hồ sơ SignPath |
 | Notarize bản macOS | 1 | P1 | Nhỏ | Tài khoản Apple Developer |
 | Xác thực không để lộ mật khẩu | 2 | P0 | Vừa | Phiên bản giao thức |
-| Chọn màn hình | 2 | P0 | Vừa | |
-| Bảng phím đầy đủ | 2 | P0 | Vừa | |
-| Truyền tệp | 2 | P0 | Vừa | |
+| Chọn màn hình (đã làm, chuyển lên 0.4) | 1 | P0 | Vừa | |
+| Bảng phím đầy đủ (phần chính đã làm, chuyển lên 0.4) | 1 | P0 | Vừa | |
+| Truyền tệp (xong bước 1, chuyển lên 0.4) | 1 | P0 | Vừa | |
 | Chat | 2 | P1 | Nhỏ | |
 | Tự cập nhật | 2 | P1 | Vừa | Ký số, notarize |
-| Video qua RTP, bitrate tự điều chỉnh | 3 | P0 | Lớn | |
+| Đường truyền hình mới (đã làm, chuyển lên 0.4) | 1 | P0 | Lớn | |
 | Chạy như dịch vụ | 3 | P0 | Lớn | Xác thực mới, tự cập nhật |
-| Mã hóa bằng GPU | 3 | P1 | Lớn | Video qua RTP |
+| Mã hóa bằng GPU (Windows đã làm; còn macOS, Linux) | 1 | P1 | Lớn | Đường truyền hình mới |
 | Nhiều phiên, sổ địa chỉ, âm thanh | 3 | P1 | Vừa | |
 | Wayland | 4 | P1 | Lớn | |
-| Android | 4 | P1 | Lớn | Tách phần lõi, video qua RTP |
-| iOS | 4 | P2 | Lớn | Tách phần lõi, video qua RTP |
+| Android | 4 | P1 | Lớn | Tách phần lõi |
+| iOS | 4 | P2 | Lớn | Tách phần lõi |
 
 P0 là việc phải có để kết thúc giai đoạn; P1 nên có; P2 có thể lùi. Truy cập không cần người chỉ làm sau khi xác thực đã
 chắc, vì đó là tính năng nguy hiểm nhất nếu mật khẩu bị lộ.
@@ -65,7 +65,7 @@ Thông tin tra ngày 20/12/2026, ưu tiên trang chính thức của từng hãn
 | Ghi hình phiên | Không | Trả phí | Có | Có |
 | In từ xa | Không | Không, theo chính hãng | Có, cần Windows 10 trở lên | Có |
 | Wayland | Không | – | Thử nghiệm | ? |
-| Mã hóa hình bằng GPU | Không | ? | Có | ? |
+| Mã hóa hình bằng GPU | Windows, từ 0.4 | ? | Có | ? |
 | Máy chủ của hãng không đọc được phiên | Chưa chắc chắn, xem hạn chế 5 | ? | ? | Hãng công bố mã hóa đầu cuối |
 
 Chưa đối chiếu với tài liệu của hãng, chỉ dựa vào hiểu biết chung hoặc trang bên thứ ba: khả năng đi qua mạng khó của cả ba phần
@@ -84,7 +84,8 @@ hình và sổ địa chỉ của TeamViewer. Nên cài thử cả ba trước k
 
 ## Hạn chế hiện tại
 
-Xếp theo mức ảnh hưởng, đã đối chiếu với mã nguồn bản 0.3.4.
+Xếp theo mức ảnh hưởng, đã đối chiếu với mã nguồn bản 0.3.4. Mục 2, 3, 4, 7, 8 và 9 đã được xử lý trong mã nguồn
+của 0.4 (mục 9 khi máy bị điều khiển chạy Windows).
 
 **Nghiêm trọng**
 
@@ -122,14 +123,53 @@ Xếp theo mức ảnh hưởng, đã đối chiếu với mã nguồn bản 0.3
 
 ## Giai đoạn 1 – Kết nối được và không rớt (0.4)
 
-### Giữ phiên khi mất máy chủ, tự nối lại (P0)
+### Giữ phiên khi mất máy chủ, tự nối lại (P0) – đã làm
 
-- Tách vòng đời phiên khỏi kết nối máy chủ: mất máy chủ thì vẫn giữ phiên và nối lại máy chủ ở nền. Đây là việc nên làm đầu tiên.
-- Khi đã nối lại, hai máy không cần ghép cặp lại chừng nào phiên WebRTC còn sống. Máy chủ phải không gửi `bye` ngay khi một bên
-  rớt, mà chờ một khoảng ngắn, và chỉ cho đúng chủ ID khôi phục cặp.
-- Khi đường truyền giữa hai máy đứt, dùng ICE restart. Nếu không được thì kết nối lại bằng mã phiên tạm thời, không hỏi mật khẩu.
-- Màn hình giữ khung hình cuối và hiện "Đang nối lại…" trong tối đa 60 giây.
-- **Xong khi:** tắt máy chủ 30 giây giữa phiên mà hình vẫn chạy; đổi từ Wi-Fi sang mạng điện thoại thì tự nối lại.
+- Phiên sống theo kết nối giữa hai máy, không theo máy chủ. Mất máy chủ thì phiên vẫn chạy, client nối lại máy chủ ở nền.
+- Máy chủ đánh dấu `lost` trong `bye` khi một bên chỉ mất kết nối máy chủ; client mới bỏ qua, client cũ kết thúc phiên như trước.
+- Khi đường truyền giữa hai máy đứt, máy xem nối lại bằng mã phiên tạm thời, không hỏi mật khẩu, thử trong 60 giây.
+- Đã thử với hai client thật trên cùng một máy: tắt máy chủ 15 giây thì phiên không gián đoạn; treo máy xem 14 giây thì
+  phiên tự nối lại.
+- **Còn phải thử:** đổi từ Wi-Fi sang mạng điện thoại trên hai máy thật, và macOS, Linux.
+
+### Đường truyền hình mới (P0) – đã làm
+
+Ban đầu định làm ở 0.6, được đưa lên vì "nhanh và nét" là ưu tiên số một.
+
+- Màn hình được chia thành ô 32x32. Vùng đứng yên và thay đổi nhỏ (gõ chữ, di chuột) gửi đúng từng điểm ảnh, đủ màu. Cuộn trang
+  gửi bằng lệnh "chép từ chỗ kia". Chỉ chuyển động lớn mới dùng H.264, và vùng đó được thay bằng điểm ảnh gốc sau khi đứng yên
+  120 ms. Vùng kiểu ảnh chụp được phép sai tối đa 3/255, mắt không thấy được.
+- Giữ nguyên độ phân giải màn hình, tối đa 60 hình/giây. Hình động tự nhỏ lại khi mạng hoặc máy chậm. Người xem chọn
+  ưu tiên mượt hay nét, và bấm vào số fps để xem độ trễ, băng thông, gói mất.
+- Gói tin tự thiết kế, đi trong RTP nên vẫn được WebRTC mã hóa: có gói bù, gửi lại gói mất, tự ước lượng băng thông. Máy xem báo
+  về khi nó xử lý không kịp, để độ trễ không dồn lại.
+- Mã hóa bằng GPU qua Media Foundation trên Windows; lỗi thì tự chuyển về CPU. Con trỏ chuột của máy Windows được gửi riêng.
+- Máy dùng bản cũ vẫn dùng đường truyền cũ, đã thử hai chiều với 0.3.4.
+
+Kết quả đo, màn hình 1920x1200, cả hai bên chạy trên cùng một laptop (Core Ultra 5 125U):
+
+| Tình huống | Kết quả |
+|---|---|
+| Bản cũ, trang toàn chữ 1080p | Nén mất nét (21,7 dB), tối đa 25 hình/giây |
+| Cuộn trang toàn chữ, không giới hạn mạng | 56–63 hình/giây, trễ 12–15 ms, 15–19 Mbps, gần như luôn đúng từng điểm ảnh |
+| Phim chiếm phần lớn màn hình, nén bằng GPU | 48–59 hình/giây, trễ 41–55 ms, 14–17 Mbps |
+| Cũng phim đó, nén bằng CPU | 39–52 hình/giây, trễ 53–94 ms, hình động tự giảm còn 1280x800 |
+| Phim, mạng 20 Mbps, ping 50 ms, mất 1% | 47–55 hình/giây, trễ 94–146 ms |
+| Cuộn, mạng 10 Mbps, ping 100 ms, mất 3% | 17–56 hình/giây, trễ 145–305 ms; ưu tiên nét: 13–47 hình/giây, trễ 151–327 ms |
+| Cuộn, mạng 3 Mbps, ping 80 ms, mất 1% | 37–55 hình/giây, trễ 126–185 ms |
+
+Nén bằng GPU giúp máy bị điều khiển tốn ít CPU hơn: 16 giây CPU so với 29 giây cho cùng một lượt thử, dù hình lớn hơn.
+Bốn lượt mạng (không giới hạn, 10, 3 và 20 Mbps) đều cho hình đứng yên ở hai bên giống nhau, sai tối đa 3/255.
+Độ trễ là từ lúc chụp tới lúc có hình ở máy xem, chưa tính thời gian hiển thị; bỏ 1–2 giây đầu khi
+ứng dụng còn đang dò tốc độ. Mạng yếu là giả lập.
+
+Còn lại:
+
+- Đo trên hai máy thật, qua Internet và Wi-Fi, và **so sánh trực tiếp với TeamViewer, UltraViewer, RustDesk** trước khi quảng bá
+  là nhanh hơn hay nét hơn.
+- macOS và Linux: chưa chạy thử đường truyền mới; vẫn mã hóa bằng CPU. Việc tiếp theo là VideoToolbox và VAAPI.
+- Giải mã ở máy xem vẫn bằng CPU (khoảng 15–18 ms mỗi hình khi xem phim), là chỗ chậm nhất hiện nay. Nên chuyển sang GPU.
+- Giữ khung hình trên GPU từ lúc chụp tới lúc mã hóa. H.265/AV1 xét sau, H.265 cần xem xét bằng sáng chế.
 
 ### TURN/relay (P0)
 
@@ -139,22 +179,20 @@ Xếp theo mức ảnh hưởng, đã đối chiếu với mã nguồn bản 0.3
   vào ứng dụng.
 - Chuẩn bị hai lựa chọn: dịch vụ TURN của Cloudflare (hợp với Worker hiện có; miễn phí 1.000 GB đầu mỗi
   tháng, sau đó 0,05 USD/GB, tra ngày 20/12/2026) và coturn cho người tự dựng máy chủ.
-- Cần có TURN qua TCP/TLS cổng 443, vì nhiều mạng công ty chỉ mở cổng này.
+- **Giới hạn của thư viện:** webrtc-rs 0.12 chỉ nối tới máy chủ TURN qua UDP. Vì vậy bước này giải quyết được NAT đối xứng hai
+  phía, nhưng chưa giải quyết được mạng chặn hẳn UDP. Muốn qua TCP/TLS cổng 443 thì phải nâng cấp hoặc bổ sung thư viện,
+  hoặc tự viết relay qua WebSocket; tách thành việc riêng.
 - Giao diện hiện "Trực tiếp" hay "Qua máy chủ chuyển tiếp".
 - **Cần quyết định:** ai trả tiền băng thông. Ở 3 Mbps, một giờ dùng hết khoảng 1,35 GB mỗi chiều. Nên đặt trần dung lượng
   theo IP và theo phiên, đồng thời giảm bitrate khi đi qua relay.
-- **Xong khi:** hai máy ở hai mạng chặn UDP hoàn toàn vẫn kết nối được.
+- **Xong khi:** hai máy đều sau NAT đối xứng vẫn kết nối được.
 
-### Hộp thoại Cho phép/Từ chối (P0)
+### Hộp thoại Cho phép/Từ chối (P0) – đã làm
 
-- Sau khi đúng mật khẩu, máy được điều khiển hiện ID người kết nối và các nút **Cho phép**, **Chỉ xem**, **Từ chối**. Hết
-  30 giây thì tự từ chối.
-- Máy người hỗ trợ hiện "Đang chờ đối tác đồng ý". Thời gian chờ ở client hiện là 15 giây, phải tăng lên; máy chủ giữ yêu
-  cầu 60 giây nên đã đủ.
-- Thêm mã phản hồi `denied`. Máy chủ đã chuyển tiếp trường `code` nên không phải sửa.
-- Cho phép tắt hộp thoại với máy truy cập không cần người (giai đoạn 3).
-- Mặc định đổi mật khẩu mới sau mỗi phiên, có tùy chọn giữ nguyên.
-- **Xong khi:** không ai xem được màn hình trước khi người ngồi máy bấm đồng ý, trừ khi họ đã tự tắt hộp thoại.
+- Sau khi đúng mật khẩu, máy được điều khiển hiện ID người kết nối và các nút **Cho phép**, **Chỉ xem**, **Từ chối**. Không
+  trả lời trong 30 giây thì tự từ chối (12 giây với người kết nối dùng bản cũ, vì bản cũ chỉ chờ 15 giây).
+- Cửa sổ tự hiện lại nếu đang thu nhỏ. Tắt được hộp thoại trong ứng dụng.
+- Mật khẩu đổi sau mỗi phiên và sau khi từ chối, có tùy chọn giữ nguyên.
 
 ### Ký số bản Windows (P0)
 
@@ -188,31 +226,38 @@ Xếp theo mức ảnh hưởng, đã đối chiếu với mã nguồn bản 0.3
 - Nên nhờ một người ngoài rà soát trước khi phát hành.
 - **Xong khi:** có bài kiểm thử cho thấy máy chủ bị sửa đổi không đọc được mật khẩu và không chen được vào phiên.
 
-### Chọn màn hình (P0)
+### Chọn màn hình (P0) – đã làm
 
-- Máy được điều khiển gửi danh sách màn hình (tên, kích thước, vị trí, màn hình chính). Người hỗ trợ chọn trên thanh công cụ.
-- Tọa độ chuột phải quy đổi theo màn hình đang xem, kể cả tọa độ âm và tỉ lệ phóng khác nhau giữa các màn hình.
-- Xử lý cắm, rút màn hình giữa phiên. Chế độ xem tất cả màn hình làm sau.
-- **Xong khi:** chuột trúng đích trên máy có hai màn hình với tỉ lệ 100% và 150%.
+- Máy được điều khiển gửi danh sách màn hình; từ hai màn hình trở lên thì thanh công cụ có ô chọn. Cắm, rút hoặc đổi độ phân
+  giải giữa phiên thì danh sách và hình tự cập nhật. Nối lại phiên thì vẫn xem màn hình đã chọn.
+- Chuột và con trỏ tính theo màn hình đang xem. Trên Windows, bài kiểm thử cho thấy mọi điểm ảnh đều trúng đích, kể cả màn
+  hình nằm bên trái hoặc phía trên màn hình chính.
+- **Còn phải thử:** máy thật có hai màn hình ở tỉ lệ 100% và 150% (máy phát triển chỉ có một màn hình, nên mới thử với màn
+  hình thứ hai giả lập), macOS, Linux.
+- Chế độ xem tất cả màn hình làm sau.
 
-### Bảng phím đầy đủ (P0)
+### Bảng phím đầy đủ (P0) – đã làm một phần
 
-- Thêm cách gửi theo vị trí phím vật lý (scancode), giữ cách gửi văn bản hiện nay cho gõ tiếng Việt và Unicode.
-- Bổ sung bàn phím số, CapsLock/NumLock/ScrollLock, PrintScreen, Pause, Menu, F13–F24, phím phương tiện, phân biệt phím
-  trái và phải, AltGr.
-- Bắt phím hệ thống khi đang điều khiển (Alt+Tab, phím Windows) bằng hook bàn phím. Phải có phím tắt thoát rõ ràng.
-- Thêm menu gửi tổ hợp: Ctrl+Alt+Del, Win+L, Alt+F4, Ctrl+Shift+Esc. Ctrl+Alt+Del trên Windows cần dịch vụ ở giai đoạn 3.
-- Tùy chọn đổi Ctrl và Cmd khi hai máy khác hệ điều hành.
+- Đã có: phím Windows, Alt+Tab, Alt+F4, Alt+Esc, Ctrl+Esc, PrintScreen, Pause, Menu, ScrollLock, F13–F24. Trên Windows các phím
+  này được bắt bằng hook, chỉ khi cửa sổ Uniview ở phía trước. Ctrl+Alt+Shift+X bật hoặc tắt.
+- Menu "Phím" gửi Windows, Alt+Tab, Alt+F4, Ctrl+Shift+Esc, PrintScreen; thêm Ctrl+Alt+Del khi máy kia không chạy Windows.
+- Ctrl và Cmd tự đổi chỗ khi một bên là máy Mac.
+- Sửa lỗi cũ: các tổ hợp với dấu như Ctrl+-, Ctrl+=, Ctrl+/ trước đây không tới được máy kia.
+- Không gửi: CapsLock và NumLock (chữ và số gửi sang đã đúng sẵn), phím âm lượng và đa phương tiện (giữ cho máy đang ngồi).
+- **Còn lại:** gửi theo scancode cho trò chơi và máy ảo; phân biệt phím trái, phải và phím trên bàn phím số; AltGr khi hai máy
+  khác bố cục phím; Win+L; Ctrl+Alt+Del trên Windows (cần dịch vụ ở giai đoạn 3); bắt phím hệ thống trên macOS và Linux.
 - **Xong khi:** bảng kiểm thử phím đạt trên từng cặp Windows, macOS, Linux.
 
-### Truyền tệp (P0)
+### Truyền tệp (P0) – xong bước 1
 
-- Dùng DataChannel riêng để không làm nghẽn chuột và bàn phím.
-- Bước 1: kéo thả vào cửa sổ và nút "Gửi tệp", có tiến độ, hủy, gửi tiếp khi đứt và kiểm tra SHA-256. Bước 2: cửa sổ duyệt
-  tệp hai bên. Bước 3: sao chép, dán tệp qua clipboard.
-- Quyền truyền tệp tách khỏi quyền điều khiển và hiện trong hộp thoại Cho phép.
-- Bên nhận phải làm sạch tên tệp (chống `../`), không ghi đè và không tự mở tệp.
-- **Xong khi:** gửi tệp 2 GB, ngắt mạng giữa chừng rồi gửi tiếp được, nội dung khớp.
+- Gửi được cả hai chiều bằng kéo thả hoặc nút "Gửi tệp"; có tiến độ, hủy, gửi tiếp khi nối lại phiên và kiểm tra SHA-256.
+- Tệp vào thư mục Tải xuống. Tên tệp được làm sạch, không ghi đè, không tự mở, và trên Windows được đánh dấu là tệp từ Internet.
+- Quyền nhận tệp tách khỏi quyền điều khiển, có trong cài đặt và hộp thoại Cho phép. Phía người hỗ trợ được hỏi với từng tệp.
+- Dùng DataChannel riêng và tự nhường đường truyền cho hình. Đo trên một máy: khoảng 17 MB/giây khi mạng không giới hạn. Với
+  mạng giả lập 10 Mbps, hình giữ khoảng 45–55 hình/giây trong lúc gửi, tệp đi khoảng 5 Mbps.
+- Đã thử với ứng dụng thật trên một máy: tệp 2 GB, máy gửi bị treo 14 giây giữa chừng, gửi tiếp từ chỗ dừng và nội dung khớp.
+- **Còn lại:** gửi cả thư mục; gửi tiếp sau khi đóng ứng dụng; bước 2 là cửa sổ duyệt tệp hai bên; bước 3 là sao chép, dán tệp
+  qua clipboard. Chưa thử trên hai máy thật.
 
 ### Chat (P1)
 
@@ -229,26 +274,7 @@ Xếp theo mức ảnh hưởng, đã đối chiếu với mã nguồn bản 0.3
 - Nên áp dụng chữ ký này cho cả `server.json`, vì tệp đó quyết định mọi ứng dụng kết nối tới đâu.
 - **Xong khi:** bản cũ tự lên bản mới trên Windows và macOS; gói bị sửa một byte thì bị từ chối.
 
-## Giai đoạn 3 – Mượt và không cần người ngồi máy (0.6)
-
-### Video qua RTP, bitrate tự điều chỉnh (P0)
-
-- Chuyển từ DataChannel sang track video RTP, có NACK và PLI. Khi mất gói, bỏ khung cũ và đi tiếp, không chờ.
-- Đo băng thông bằng TWCC và thuật toán GCC. Cần kiểm tra trước xem bản `webrtc` đang dùng đã có phần ước lượng băng thông
-  hay phải tự viết.
-- Điều chỉnh theo thứ tự: bitrate, số hình/giây, độ phân giải. Cho chọn ưu tiên nét hay ưu tiên mượt, tối đa 60 hình/giây.
-- Không gửi khung hình khi màn hình không đổi. Gửi con trỏ chuột riêng để chuột phản hồi ngay.
-- Giữ đường DataChannel cũ trong vài phiên bản để nói chuyện với client cũ.
-- **Xong khi:** với mạng giả lập mất 3% gói và trễ 100 ms, hình không đứng quá nửa giây và độ trễ không tăng dần.
-
-### Mã hóa bằng GPU (P1)
-
-- Tách một giao diện chung cho bộ mã hóa và giải mã, openh264 là phương án dự phòng.
-- Windows: Media Foundation trước (phủ cả Intel, AMD, NVIDIA), NVENC/AMF/QSV sau nếu cần. macOS: VideoToolbox.
-  Linux: VAAPI.
-- Giữ khung hình trên GPU từ lúc chụp tới lúc mã hóa, vì phần sao chép qua CPU có thể lấy mất lợi ích.
-- Sau khi ổn định mới xét H.265 hoặc AV1. H.265 cần xem xét vấn đề bằng sáng chế.
-- **Xong khi:** 1080p60 dùng ít CPU hơn rõ rệt so với openh264 trên cùng máy, và lỗi GPU thì tự chuyển về CPU.
+## Giai đoạn 3 – Không cần người ngồi máy (0.6)
 
 ### Chạy như dịch vụ, truy cập không cần người (P0)
 

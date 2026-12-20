@@ -4,6 +4,7 @@ A free, open-source remote desktop app in the spirit of TeamViewer/AnyDesk, writ
 
 - Each computer gets a **9-digit ID** and a **random password**.
 - A helper enters the ID and password to view the screen and, if the user allows it, control the mouse and keyboard.
+- The person at the computer is asked first: **Allow control**, **View only** or **Deny** (can be turned off).
 - A banner with a **Disconnect** button is always shown on the controlled computer.
 - Screen (H.264), input and clipboard travel **peer-to-peer** over WebRTC, encrypted with DTLS. The signaling server only pairs the two computers and never sees the screen.
 
@@ -26,10 +27,19 @@ The interface is available in English, Vietnamese, Chinese (Simplified), Japanes
 ## Features
 
 - ID + password, 1-minute lockout after 5 wrong passwords (per connecting computer)
-- Screen viewing at ~25 fps (H.264 with SIMD), fit-to-window and full screen
+- Screen viewing at up to 60 fps in the native resolution: text stays sharp even while scrolling, because still areas, typing and scrolling are sent as exact pixels and only large motion as video
+- Adapts to the speed of the network and of both computers; choose between *Smooth* and *Sharp* video, and click the fps display for latency, bandwidth and packet loss
+- H.264 encoding on the GPU on Windows, on the CPU elsewhere
+- Shows the shape and position of the remote mouse pointer (Windows hosts)
+- Fit-to-window and full screen
 - Mouse (left/right/middle, wheel) and keyboard control; view-only mode
+- File transfer in both directions by drag and drop or the *Send file* button: continues after an interruption, checked with SHA-256, never overwrites or opens anything
+- Choose which monitor to view
+- System keys such as the Windows key, Alt+Tab and Alt+F4 go to the remote computer (Windows viewers; Ctrl+Alt+Shift+X turns this off and on), plus a *Keys* menu
 - Two-way clipboard sync for text and images
 - Typing through the OS input method (e.g. Vietnamese with ibus-unikey / Unikey)
+- A session keeps running when the signaling server is unreachable, and resumes by itself for up to 60 seconds when the connection between the computers breaks (both need 0.4 or later)
+- New password after each session (can be turned off)
 - Automatic reconnect to the server, keeps the same ID between launches
 
 ## Project layout
@@ -40,7 +50,14 @@ Uniview/
 │   └── src/
 │       ├── main.rs      UI (egui)
 │       ├── core.rs      Signaling client + WebRTC sessions
-│       ├── video.rs     Screen capture (xcap) + H.264 encode/decode (openh264)
+│       ├── stream.rs    Screen pipeline: capture, encode, send / receive, decode, draw
+│       ├── screen.rs    Splits the screen into tiles: exact, copied (scrolling) or video
+│       ├── transport.rs Packets, retransmission, parity and bandwidth estimate
+│       ├── codec.rs     H.264 encoders: openh264 (CPU); codec_win.rs: Media Foundation (GPU)
+│       ├── convert.rs   Color conversion and scaling
+│       ├── video.rs     Screen capture (xcap), and the video stream for versions before 0.4
+│       ├── files.rs     File transfer
+│       ├── keys.rs      Keys sent to the other computer, including system keys
 │       ├── inject.rs    Mouse/keyboard injection (enigo)
 │       ├── clipboard.rs Clipboard sync (arboard)
 │       ├── i18n.rs      UI translations (11 languages)
@@ -68,6 +85,8 @@ GitHub Actions ([native.yml](.github/workflows/native.yml)) builds all three pla
 Useful environment variables for testing:
 - `UNIVIEW_SERVER=ws://localhost:8080` – use a different server
 - `UNIVIEW_PASSWORD=...` – fixed password
+- `UNIVIEW_ANSWER=control|view|deny` – answer connection requests automatically (debug builds only)
+- `UNIVIEW_FAKE_SCREEN=1` – pretend to have twice as many monitors; `UNIVIEW_NO_INJECT=1` – log input instead of performing it (debug builds only)
 - `RUST_LOG=info` – enable logging
 
 ## Signaling server
@@ -91,6 +110,8 @@ proxy or tunnel must run on the same machine (with Docker, use `--network host`)
 
 The protocol (WebSocket, JSON): `register {id, key}` → `registered {id}`; `connect {to, password}` → `connect-request`;
 `connect-response {to, ok, code}` pairs the two peers if it answers a `connect` from the last 60 seconds; `signal {to, data}` is relayed only between paired peers; `bye`.
+`bye {lost: true}` means that the peer only lost its connection to the server. `v` in `connect` and `connect-response` is
+the version of the app's protocol (1 since 0.4, absent before); the server just relays it.
 `key` is a random secret created by the app; the server stores only its SHA-256 and gives an owned ID only to the
 holder of its key. Limits per IP and minute: 30 `register`, 20 `connect`, 5 wrong passwords.
 
@@ -105,9 +126,8 @@ holder of its key. Limits per IP and minute: 30 `register`, 20 `connect`, 5 wron
 ## Roadmap
 
 - TURN server for restrictive networks (only STUN for now)
-- "Allow / Deny" prompt when someone connects
-- File transfer, chat, audio
-- Multi-monitor selection
+- Two-pane file browser, chat, audio
+- All monitors at once
 - Unattended access (fixed password, start on boot)
 
 ## License
@@ -135,5 +155,5 @@ to work:
   the target computer for checking). It stores, for each ID, a SHA-256 hash of the secret key that reserves the ID
   for its computer, and, for a short time, IP addresses for limiting the number of attempts.
 - Screen images, keyboard/mouse input and clipboard contents are exchanged **only** during a session that the user
-  accepted (by sharing their ID and password), directly between the two computers. Public STUN servers
+  accepted (by sharing their ID and password and, unless they turned the question off, allowing the connection), directly between the two computers. Public STUN servers
   (stun.l.google.com) are used to discover network addresses for this connection.

@@ -1,19 +1,27 @@
 //! Network core: signaling server connection, connect-request handling, WebRTC session setup.
 
-use crate::proto::{Input, Reassembler};
+use crate::files::{self, Files};
+use crate::proto::{self, Control, Input, Reassembler, Screen};
+use crate::screen::Canvas;
+use crate::stream::{self, HostStream};
 use crate::i18n::{t, tf, K};
 use crate::{clipboard, config, i18n, inject, video};
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use tokio_tungstenite::tungstenite::Message;
 use webrtc::api::interceptor_registry::register_default_interceptors;
 use webrtc::api::media_engine::MediaEngine;
+use webrtc::api::media_engine::MIME_TYPE_H264;
+use webrtc::api::setting_engine::SettingEngine;
+use webrtc::data_channel::data_channel_state::RTCDataChannelState;
+use webrtc::rtp_transceiver::rtp_codec::RTCRtpCodecCapability;
+use webrtc::track::track_local::track_local_static_rtp::TrackLocalStaticRTP;
 use webrtc::api::APIBuilder;
 use webrtc::data_channel::data_channel_init::RTCDataChannelInit;
 use webrtc::data_channel::data_channel_message::DataChannelMessage;
@@ -25,6 +33,20 @@ use webrtc::peer_connection::peer_connection_state::RTCPeerConnectionState;
 use webrtc::peer_connection::sdp::session_description::RTCSessionDescription;
 use webrtc::peer_connection::RTCPeerConnection;
 
+/// How long to keep trying to get a broken session back.
+const RESUME_FOR: Duration = Duration::from_secs(60);
+/// The host waits a little longer than the viewer keeps trying.
+const HOST_KEEPS_FOR: Duration = Duration::from_secs(75);
+const RESUME_EVERY: Duration = Duration::from_secs(5);
+/// Time for the two machines to reach each other after the connection is accepted.
+const SETUP_TIMEOUT: Duration = Duration::from_secs(25);
+/// Time for the user to answer "someone wants to connect". Versions before 0.4 give up after 15 seconds.
+const ASK_TIMEOUT: Duration = Duration::from_secs(30);
+const ASK_TIMEOUT_OLD: Duration = Duration::from_secs(12);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(45);
+/// A resume token travels in the password field, so it needs no support from the server.
+const RESUME_PREFIX: &str = "resume:";
+
 /// Commands from the UI to the core
 pub enum UiCmd {
     Connect { id: String, password: String },
@@ -33,6 +55,10 @@ pub enum UiCmd {
     /// Ctrl+V on the controlling machine: send the latest clipboard, then paste on the other machine
     Paste,
     Reconnect,
+    /// The user's answer to `CoreEvent::Ask` with the same number
+    Answer { ask: u64, allow: bool },
+    /// A request from the viewer to the host
+    Control(Control),
 }
 
 /// Events from the core to the UI
@@ -43,6 +69,10 @@ pub enum CoreEvent {
     ViewerStarted(String),
     ViewerState(String),
     HostStarted(String),
+    /// Someone entered the right password: ask the user whether to let them in
+    Ask { ask: u64, peer: String, timeout: Duration },
+    /// The question is no longer relevant
+    AskGone,
     SessionEnded(Option<String>),
 }
 
@@ -50,8 +80,35 @@ pub enum CoreEvent {
 pub struct Shared {
     pub password: Mutex<String>,
     pub allow_control: AtomicBool,
-    pub frame: Mutex<Option<video::Frame>>,
+    /// Ask the user before letting someone in
+    pub ask_first: AtomicBool,
+    /// Change the password after each session
+    pub rotate_password: AtomicBool,
+    /// The remote screen
+    pub canvas: Arc<Mutex<Canvas>>,
+    pub stats: Arc<Mutex<stream::Stats>>,
+    /// Remote mouse pointer: position (0..1) and shape
+    pub cursor: Mutex<Option<(f32, f32, String)>>,
+    /// What encodes the video on the remote computer
+    pub encoder: Mutex<String>,
+    /// What the remote computer allows; None = not known (versions before 0.4)
+    pub access: Mutex<Option<Access>>,
+    /// The remote monitors, and the number of the one shown
+    pub screens: Mutex<(Vec<Screen>, u32)>,
+    /// The monitor chosen by the user, 0 = none
+    pub screen: AtomicU32,
+    /// Whoever connects to this computer may send files
+    pub allow_files: AtomicBool,
+    pub files: Arc<Files>,
     pub ctx: egui::Context,
+}
+
+/// See `Control::Access`
+#[derive(Clone)]
+pub struct Access {
+    pub control: bool,
+    pub files: bool,
+    pub os: String,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -61,8 +118,20 @@ enum Role {
 }
 
 struct Session {
+    /// Distinguishes events of this connection from those of earlier ones
+    n: u64,
     role: Role,
     peer: String,
+    /// Protocol version of the other machine
+    peer_v: u64,
+    /// Secret for resuming: created by the host, received by the viewer
+    token: Arc<Mutex<Option<String>>>,
+    /// The two machines are connected to each other right now
+    live: bool,
+    /// They have been at some point, possibly through an earlier connection of the same session
+    was_live: bool,
+    /// When the connection broke; None = not broken. Cleared once it is live again.
+    lost_at: Option<Instant>,
     pc: Arc<RTCPeerConnection>,
     stop: Arc<AtomicBool>,
     input_dc: Arc<Mutex<Option<Arc<RTCDataChannel>>>>,
@@ -77,7 +146,22 @@ enum ServerError {
 }
 
 enum Internal {
-    PeerGone(String, String),
+    /// The state of session n's connection changed
+    State(u64, RTCPeerConnectionState),
+    /// The other machine ended session n
+    PeerBye(u64),
+    SetupTimeout(u64),
+    /// Time to try to resume broken session n again
+    Resume(u64),
+    ConnectTimeout(u64),
+    AskTimeout(u64),
+}
+
+/// A connection waiting for the user's permission
+struct Ask {
+    n: u64,
+    from: String,
+    peer_v: u64,
 }
 
 /// Wrong passwords, counted separately for each connecting ID so that one person
@@ -109,11 +193,16 @@ struct Core {
     shared: Arc<Shared>,
     ui: std::sync::mpsc::Sender<CoreEvent>,
     cmd_tx: UnboundedSender<UiCmd>,
-    out: UnboundedSender<Value>,
+    /// Messages to the server; None while it is unreachable
+    out: Option<UnboundedSender<Value>>,
     internal: UnboundedSender<Internal>,
     my_id: Option<String>,
     session: Option<Session>,
-    pending_connect: Option<String>,
+    /// Connection attempt waiting for an answer: (number, ID)
+    pending_connect: Option<(u64, String)>,
+    ask: Option<Ask>,
+    /// Source of numbers for sessions, questions and connection attempts
+    counter: u64,
     attempts: Attempts,
     /// The server told us why it is about to close the connection
     server_error: Option<ServerError>,
@@ -126,23 +215,128 @@ impl Core {
     }
 
     fn send(&self, v: Value) {
-        let _ = self.out.send(v);
+        if let Some(out) = &self.out {
+            let _ = out.send(v);
+        }
+    }
+
+    fn next_n(&mut self) -> u64 {
+        self.counter += 1;
+        self.counter
+    }
+
+    fn after(&self, delay: Duration, ev: Internal) {
+        let internal = self.internal.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(delay).await;
+            let _ = internal.send(ev);
+        });
+    }
+
+    fn rotate_password(&self) {
+        if self.shared.rotate_password.load(Ordering::Relaxed) {
+            *self.shared.password.lock().unwrap() = config::new_password();
+        }
     }
 
     async fn end_session(&mut self, reason: Option<String>, notify: bool) {
         if let Some(s) = self.session.take() {
             s.stop.store(true, Ordering::Relaxed);
+            let dc = s.input_dc.lock().unwrap().take().filter(|_| notify && s.live);
             if notify {
                 self.send(json!({"type": "bye", "to": s.peer}));
             }
             let pc = s.pc.clone();
             tokio::spawn(async move {
+                // Also tell the other machine directly: the server may be unreachable or have forgotten the pair
+                if let Some(dc) = dc {
+                    send_control(&dc, &Control::Bye).await;
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                }
                 let _ = pc.close().await;
             });
-            *self.shared.frame.lock().unwrap() = None;
+            if s.role == Role::Host {
+                self.rotate_password();
+            }
+            *self.shared.canvas.lock().unwrap() = Canvas::default();
+            *self.shared.access.lock().unwrap() = None;
+            *self.shared.screens.lock().unwrap() = Default::default();
+            self.shared.screen.store(0, Ordering::Relaxed);
+            self.shared.files.end();
             self.emit(CoreEvent::SessionEnded(reason));
         }
         self.pending_connect = None;
+    }
+
+    /// The machines can no longer reach each other. Keep the session for a while if the viewer is able to
+    /// come back to it, otherwise end it.
+    async fn connection_lost(&mut self, n: u64) {
+        let Some(s) = self.session.as_mut().filter(|s| s.n == n) else { return };
+        let can_resume = match s.role {
+            Role::Host => s.peer_v >= 1,
+            Role::Viewer => s.token.lock().unwrap().is_some(),
+        };
+        if !s.was_live || !can_resume {
+            return self.end_session(Some(t(K::NoDirect).into()), true).await;
+        }
+        log::info!("connection to {} lost, keeping the session", s.peer);
+        s.live = false;
+        s.lost_at.get_or_insert_with(Instant::now);
+        s.stop.store(true, Ordering::Relaxed);
+        s.input_dc.lock().unwrap().take();
+        s.clip.lock().unwrap().take();
+        let pc = s.pc.clone();
+        tokio::spawn(async move {
+            let _ = pc.close().await;
+        });
+        if s.role == Role::Viewer {
+            self.emit(CoreEvent::ViewerState(t(K::Reconnecting).into()));
+        }
+        let _ = self.internal.send(Internal::Resume(n));
+    }
+
+    /// Runs every few seconds while session n is broken.
+    async fn try_resume(&mut self, n: u64) {
+        let Some(s) = self.session.as_ref().filter(|s| s.n == n) else { return };
+        let Some(lost_at) = s.lost_at else { return };
+        let keep = if s.role == Role::Host { HOST_KEEPS_FOR } else { RESUME_FOR };
+        if lost_at.elapsed() >= keep {
+            return self.end_session(Some(t(K::NoDirect).into()), true).await;
+        }
+        if s.role == Role::Viewer {
+            let token = s.token.lock().unwrap().clone().unwrap_or_default();
+            self.send(json!({
+                "type": "connect", "to": s.peer, "password": format!("{RESUME_PREFIX}{token}"), "v": proto::VERSION
+            }));
+        }
+        self.after(RESUME_EVERY, Internal::Resume(n));
+    }
+
+    /// Replace the broken connection of the current session with a new one.
+    async fn restart(&mut self, peer: String, peer_v: u64) {
+        let Some(old) = self.session.take() else { return };
+        old.stop.store(true, Ordering::Relaxed);
+        let old_pc = old.pc.clone();
+        tokio::spawn(async move {
+            let _ = old_pc.close().await;
+        });
+        let n = self.next_n();
+        let started = match old.role {
+            Role::Host => self.start_host(n, peer, peer_v, old.token.clone()).await,
+            Role::Viewer => self.start_viewer(n, peer, peer_v, old.token.clone()).await,
+        };
+        match started {
+            Ok(mut s) => {
+                s.was_live = true;
+                s.lost_at = old.lost_at.or(Some(Instant::now()));
+                self.session = Some(s);
+                self.after(SETUP_TIMEOUT, Internal::SetupTimeout(n));
+            }
+            Err(e) => {
+                log::error!("resume: {e}");
+                self.emit(CoreEvent::SessionEnded(Some(tf(K::WebrtcError, &[&e]))));
+            }
+        }
     }
 
     async fn on_server_message(&mut self, msg: Value) {
@@ -164,13 +358,30 @@ impl Core {
                     _ => None,
                 };
             }
-            "connect-request" => self.on_connect_request(from, msg["password"].as_str().unwrap_or("")).await,
+            "connect-request" => {
+                let v = msg["v"].as_u64().unwrap_or(0);
+                self.on_connect_request(from, msg["password"].as_str().unwrap_or(""), v).await
+            }
             "connect-response" => {
-                if self.pending_connect.as_deref() != Some(&from) || self.session.is_some() {
+                let ok = msg["ok"].as_bool() == Some(true);
+                let peer_v = msg["v"].as_u64().unwrap_or(0);
+                if let Some(s) = &self.session {
+                    // Answer to a resume request; `stop` = its connection is closed and no new one has been started
+                    let broken = s.role == Role::Viewer && s.lost_at.is_some() && s.stop.load(Ordering::Relaxed);
+                    if broken && s.peer == from {
+                        if ok {
+                            self.restart(from, peer_v).await;
+                        } else if msg["code"].as_str() == Some("session_gone") {
+                            self.end_session(Some(t(K::PeerLeft).into()), false).await;
+                        } // otherwise (offline, rate_limited...) keep trying
+                    }
+                    return;
+                }
+                if self.pending_connect.as_ref().map(|(_, id)| id) != Some(&from) {
                     return;
                 }
                 self.pending_connect = None;
-                if msg["ok"].as_bool() != Some(true) {
+                if !ok {
                     // Prefer the reason code (translated here); fall back to the sender's text
                     let r = msg["code"]
                         .as_str()
@@ -181,9 +392,11 @@ impl Core {
                     self.emit(CoreEvent::ConnectError(r));
                     return;
                 }
-                match self.start_viewer(from.clone()).await {
+                let n = self.next_n();
+                match self.start_viewer(n, from.clone(), peer_v, Arc::default()).await {
                     Ok(s) => {
                         self.session = Some(s);
+                        self.after(SETUP_TIMEOUT, Internal::SetupTimeout(n));
                         self.emit(CoreEvent::ViewerStarted(from));
                     }
                     Err(e) => self.emit(CoreEvent::ConnectError(tf(K::WebrtcError, &[&e]))),
@@ -214,20 +427,37 @@ impl Core {
                 }
             }
             "bye" => {
-                if self.session.as_ref().map(|s| s.peer == from).unwrap_or(false) {
-                    self.end_session(Some(t(K::PeerLeft).into()), false).await;
+                let Some(s) = self.session.as_ref().filter(|s| s.peer == from) else { return };
+                // "lost": the peer only lost its server connection. The session does not need the server.
+                if msg["lost"].as_bool() == Some(true) && s.was_live {
+                    return;
                 }
+                self.end_session(Some(t(K::PeerLeft).into()), false).await;
             }
             _ => {}
         }
     }
 
-    async fn on_connect_request(&mut self, from: String, password: &str) {
+    async fn on_connect_request(&mut self, from: String, password: &str, peer_v: u64) {
         // "code" lets the other side show the reason in its own language; "reason" is for older versions
         let reject = |me: &Self, code: &str, key: K| {
-            me.send(json!({"type": "connect-response", "to": from, "ok": false, "code": code, "reason": t(key)}));
+            me.send(json!({"type": "connect-response", "to": from, "ok": false, "code": code, "reason": t(key), "v": proto::VERSION}));
         };
-        if self.session.is_some() {
+        if let Some(token) = password.strip_prefix(RESUME_PREFIX) {
+            let known = self
+                .session
+                .as_ref()
+                .is_some_and(|s| s.role == Role::Host && s.token.lock().unwrap().as_deref() == Some(token));
+            if !known {
+                return reject(self, "session_gone", K::PeerLeft);
+            }
+            log::info!("{from} resumes the session");
+            self.send(json!({"type": "connect-response", "to": from, "ok": true, "v": proto::VERSION}));
+            return self.restart(from, peer_v).await;
+        }
+        // A broken session does not keep others out, and its viewer may also start over with the password
+        let in_use = self.session.as_ref().is_some_and(|s| s.role == Role::Viewer || (s.lost_at.is_none() && s.peer != from));
+        if in_use || self.ask.as_ref().is_some_and(|a| a.from != from) {
             return reject(self, "busy", K::PeerBusy);
         }
         let now = Instant::now();
@@ -240,10 +470,36 @@ impl Core {
             return reject(self, "bad_password", K::BadPassword);
         }
         self.attempts.succeeded(&from);
-        self.send(json!({"type": "connect-response", "to": from, "ok": true}));
-        match self.start_host(from.clone()).await {
+        if !self.shared.ask_first.load(Ordering::Relaxed) {
+            return self.accept(from, peer_v).await;
+        }
+        let n = self.next_n();
+        let timeout = if peer_v >= 1 { ASK_TIMEOUT } else { ASK_TIMEOUT_OLD };
+        self.emit(CoreEvent::Ask { ask: n, peer: from.clone(), timeout });
+        self.ask = Some(Ask { n, from, peer_v });
+        self.after(timeout, Internal::AskTimeout(n));
+    }
+
+    /// The question is settled without a connection.
+    fn decline(&mut self, code: &str, key: K) {
+        if let Some(a) = self.ask.take() {
+            self.send(json!({
+                "type": "connect-response", "to": a.from, "ok": false, "code": code, "reason": t(key), "v": proto::VERSION
+            }));
+            self.emit(CoreEvent::AskGone);
+        }
+    }
+
+    async fn accept(&mut self, from: String, peer_v: u64) {
+        self.end_session(None, false).await; // a broken one, or an older one with the same viewer
+        self.send(json!({"type": "connect-response", "to": from, "ok": true, "v": proto::VERSION}));
+        let n = self.next_n();
+        let secret: [u8; 16] = rand::random();
+        let token: String = secret.iter().map(|b| format!("{b:02x}")).collect();
+        match self.start_host(n, from.clone(), peer_v, Arc::new(Mutex::new(Some(token)))).await {
             Ok(s) => {
                 self.session = Some(s);
+                self.after(SETUP_TIMEOUT, Internal::SetupTimeout(n));
                 self.emit(CoreEvent::HostStarted(from));
             }
             Err(e) => {
@@ -253,60 +509,97 @@ impl Core {
         }
     }
 
-    fn watch_state(&self, pc: &Arc<RTCPeerConnection>, peer: String, role: Role) {
+    fn watch_state(&self, pc: &Arc<RTCPeerConnection>, n: u64) {
         let internal = self.internal.clone();
-        let ui = self.ui.clone();
-        let ctx = self.shared.ctx.clone();
         pc.on_peer_connection_state_change(Box::new(move |st: RTCPeerConnectionState| {
-            let internal = internal.clone();
-            let peer = peer.clone();
-            if role == Role::Viewer {
-                let text = match st {
-                    RTCPeerConnectionState::Connecting => t(K::StConnecting),
-                    RTCPeerConnectionState::Connected => t(K::StConnected),
-                    RTCPeerConnectionState::Disconnected => t(K::StUnstable),
-                    RTCPeerConnectionState::Failed => t(K::StFailed),
-                    _ => "",
-                };
-                if !text.is_empty() {
-                    let _ = ui.send(CoreEvent::ViewerState(text.into()));
-                    ctx.request_repaint();
-                }
-            }
-            if st == RTCPeerConnectionState::Failed {
-                let _ = internal.send(Internal::PeerGone(
-                    peer,
-                    t(K::NoDirect).into(),
-                ));
-            }
+            let _ = internal.send(Internal::State(n, st));
             Box::pin(async {})
         }));
     }
 
-    async fn start_host(&mut self, peer: String) -> anyhow::Result<Session> {
+    async fn on_state(&mut self, n: u64, st: RTCPeerConnectionState) {
+        let Some(s) = self.session.as_mut().filter(|s| s.n == n) else { return };
+        log::debug!("session {n}: {st}");
+        let text = match st {
+            RTCPeerConnectionState::Connecting if s.lost_at.is_some() => t(K::Reconnecting),
+            RTCPeerConnectionState::Connecting => t(K::StConnecting),
+            RTCPeerConnectionState::Connected => {
+                s.live = true;
+                s.was_live = true;
+                s.lost_at = None;
+                t(K::StConnected)
+            }
+            RTCPeerConnectionState::Disconnected => t(K::StUnstable),
+            // Closed: by the other machine, which noticed the problem first (if not by ourselves)
+            RTCPeerConnectionState::Failed | RTCPeerConnectionState::Closed if !s.stop.load(Ordering::Relaxed) => {
+                return self.connection_lost(n).await
+            }
+            _ => return,
+        };
+        log::info!("session with {}: {st}", s.peer);
+        if s.role == Role::Viewer {
+            self.emit(CoreEvent::ViewerState(text.into()));
+        }
+    }
+
+    async fn start_host(&mut self, n: u64, peer: String, peer_v: u64, token: Arc<Mutex<Option<String>>>) -> anyhow::Result<Session> {
         let pc = new_peer().await?;
         let stop = Arc::new(AtomicBool::new(false));
         let keyframe = Arc::new(AtomicBool::new(true));
-        self.watch_state(&pc, peer.clone(), Role::Host);
+        self.watch_state(&pc, n);
 
+        let pictures = HostStream::new();
         // Channel receiving input events from the viewer
         let input_dc = pc.create_data_channel("input", Some(ordered())).await?;
-        let injector = Arc::new(Mutex::new(inject::spawn()));
+        let injector = {
+            let pictures = pictures.clone();
+            Arc::new(Mutex::new(inject::spawn(Box::new(move || pictures.current()))))
+        };
         {
             let shared = self.shared.clone();
             let keyframe = keyframe.clone();
             let injector = injector.clone();
+            let internal = self.internal.clone();
+            let pictures = pictures.clone();
             input_dc.on_message(Box::new(move |m: DataChannelMessage| {
-                if let Ok(ev) = serde_json::from_slice::<Input>(&m.data) {
+                if let Ok(c) = serde_json::from_slice(&m.data) {
+                    match c {
+                        Control::Bye => drop(internal.send(Internal::PeerBye(n))),
+                        Control::Quality { sharp } => pictures.sharp.store(sharp, Ordering::Relaxed),
+                        Control::Show { id } => pictures.show(id),
+                        _ => {}
+                    }
+                } else if let Ok(ev) = serde_json::from_slice::<Input>(&m.data) {
                     match ev {
                         Input::Keyframe => keyframe.store(true, Ordering::Relaxed),
                         ev if shared.allow_control.load(Ordering::Relaxed) => {
+                            if let Input::Move { x, y } | Input::Button { x, y, .. } = &ev {
+                                pictures.focus.0.store((x * 65536.0) as i32, Ordering::Relaxed);
+                                pictures.focus.1.store((y * 65536.0) as i32, Ordering::Relaxed);
+                            }
                             let _ = injector.lock().unwrap().send(ev);
                         }
                         _ => {}
                     }
                 }
                 Box::pin(async {})
+            }));
+        }
+
+        {
+            let dc = input_dc.clone();
+            let token = token.clone();
+            let (stop, pictures, shared) = (stop.clone(), pictures.clone(), self.shared.clone());
+            input_dc.on_open(Box::new(move || {
+                if peer_v >= 1 {
+                    tokio::spawn(send_state(dc.clone(), stop, pictures, shared));
+                }
+                Box::pin(async move {
+                    let token = token.lock().unwrap().clone();
+                    if let Some(token) = token {
+                        send_control(&dc, &Control::Session { token }).await;
+                    }
+                })
             }));
         }
 
@@ -331,9 +624,33 @@ impl Core {
             )
         };
 
-        // Video channel
-        let video_dc = pc.create_data_channel("video", Some(ordered())).await?;
-        {
+        if peer_v >= 1 {
+            let files_dc = pc.create_data_channel("files", Some(ordered())).await?;
+            let (shared, pictures_now) = (self.shared.clone(), pictures.clone());
+            let policy = move || if shared.allow_files.load(Ordering::Relaxed) { files::Policy::Accept } else { files::Policy::Refuse };
+            self.shared.files.attach(files_dc, tokio::runtime::Handle::current(), stop.clone(), move || pictures_now.share_for_files(), policy);
+
+            // The screen as an RTP track with our own packets, and the viewer's reports about them
+            let track = Arc::new(TrackLocalStaticRTP::new(
+                RTCRtpCodecCapability { mime_type: MIME_TYPE_H264.into(), clock_rate: 90_000, ..Default::default() },
+                "screen".into(),
+                "uniview".into(),
+            ));
+            pc.add_track(track.clone()).await?;
+            let unreliable = RTCDataChannelInit { ordered: Some(false), max_retransmits: Some(0), ..Default::default() };
+            let reports = pc.create_data_channel("reports", Some(unreliable)).await?;
+            let p = pictures.clone();
+            reports.on_message(Box::new(move |m: DataChannelMessage| {
+                p.feedback(&m.data);
+                Box::pin(async {})
+            }));
+            let stop = stop.clone();
+            reports.on_open(Box::new(move || {
+                pictures.start(track, tokio::runtime::Handle::current(), stop);
+                Box::pin(async {})
+            }));
+        } else {
+            let video_dc = pc.create_data_channel("video", Some(ordered())).await?;
             let dc = video_dc.clone();
             let stop = stop.clone();
             let keyframe = keyframe.clone();
@@ -354,14 +671,14 @@ impl Core {
         let offer = pc.create_offer(None).await?;
         let local = gather(&pc, offer).await?;
         self.send(json!({"type": "signal", "to": peer, "data": {"sdp": local}}));
-        Ok(Session { role: Role::Host, peer, pc, stop, input_dc: Arc::new(Mutex::new(Some(input_dc))), clip: Arc::new(Mutex::new(Some(clip))) })
+        Ok(Session { n, role: Role::Host, peer, peer_v, token, live: false, was_live: false, lost_at: None, pc, stop, input_dc: Arc::new(Mutex::new(Some(input_dc))), clip: Arc::new(Mutex::new(Some(clip))) })
     }
 
-    async fn start_viewer(&mut self, peer: String) -> anyhow::Result<Session> {
+    async fn start_viewer(&mut self, n: u64, peer: String, peer_v: u64, token: Arc<Mutex<Option<String>>>) -> anyhow::Result<Session> {
         let pc = new_peer().await?;
         let stop = Arc::new(AtomicBool::new(false));
         let input_slot: Arc<Mutex<Option<Arc<RTCDataChannel>>>> = Arc::new(Mutex::new(None));
-        self.watch_state(&pc, peer.clone(), Role::Viewer);
+        self.watch_state(&pc, n);
 
         let shared = self.shared.clone();
         let cmd_tx = self.cmd_tx.clone();
@@ -372,7 +689,11 @@ impl Core {
                 if n == 1 || n % 50 == 0 {
                     log::info!("decoded frame #{n} {}x{}", frame.width, frame.height);
                 }
-                *shared.frame.lock().unwrap() = Some(frame);
+                let mut c = shared.canvas.lock().unwrap();
+                c.resize(frame.width, frame.height);
+                c.rgba = frame.rgba;
+                c.touch(0, frame.height);
+                drop(c);
                 shared.ctx.request_repaint();
             },
             move || {
@@ -382,6 +703,13 @@ impl Core {
         let decoder = Arc::new(Mutex::new(decoder));
 
         let slot = input_slot.clone();
+        let internal = self.internal.clone();
+        let token_slot = token.clone();
+        let control_shared = self.shared.clone();
+        *self.shared.cursor.lock().unwrap() = None;
+        *self.shared.screens.lock().unwrap() = Default::default();
+        let reports: Arc<Mutex<Option<Arc<RTCDataChannel>>>> = Arc::default();
+        let reports_slot = reports.clone();
         let clip_slot: Arc<Mutex<Option<clipboard::Clip>>> = Arc::new(Mutex::new(None));
         let cslot = clip_slot.clone();
         let cstop = stop.clone();
@@ -399,17 +727,67 @@ impl Core {
                     }));
                 }
                 "input" => {
+                    let internal = internal.clone();
+                    let token = token_slot.clone();
+                    let shared = control_shared.clone();
+                    let control_dc = dc.clone();
+                    dc.on_message(Box::new(move |m: DataChannelMessage| {
+                        match serde_json::from_slice(&m.data) {
+                            Ok(Control::Session { token: new }) => *token.lock().unwrap() = Some(new),
+                            Ok(Control::Bye) => {
+                                let _ = internal.send(Internal::PeerBye(n));
+                            }
+                            Ok(Control::Cursor { x, y, icon }) => {
+                                *shared.cursor.lock().unwrap() = Some((x, y, icon));
+                                shared.ctx.request_repaint();
+                            }
+                            Ok(Control::Info { encoder }) => *shared.encoder.lock().unwrap() = encoder,
+                            Ok(Control::Access { control, files, os }) => {
+                                *shared.access.lock().unwrap() = Some(Access { control, files, os });
+                                shared.ctx.request_repaint();
+                            }
+                            Ok(Control::Screens { list, current }) => {
+                                log::info!("{} screens, showing {current}", list.len());
+                                // Back to the chosen one after the connection was interrupted
+                                let wanted = shared.screen.load(Ordering::Relaxed);
+                                if wanted != current && list.iter().any(|s| s.id == wanted) && shared.screens.lock().unwrap().0.is_empty() {
+                                    let dc = control_dc.clone();
+                                    tokio::spawn(async move { send_control(&dc, &Control::Show { id: wanted }).await });
+                                }
+                                *shared.screens.lock().unwrap() = (list, current);
+                                shared.ctx.request_repaint();
+                            }
+                            _ => {}
+                        }
+                        Box::pin(async {})
+                    }));
+                    if peer_v >= 1 && config::load_flag("sharp", false) {
+                        let dc = dc.clone();
+                        tokio::spawn(async move { send_control(&dc, &Control::Quality { sharp: true }).await });
+                    }
                     *slot.lock().unwrap() = Some(dc);
                 }
                 "clip" => {
                     *cslot.lock().unwrap() = Some(clipboard::attach(dc, rt.clone(), cstop.clone(), Arc::new(|| true), None));
                 }
+                // This computer asks its user about each file
+                "files" => control_shared.files.attach(dc, rt.clone(), cstop.clone(), || None, || files::Policy::Ask),
+                "reports" => *reports_slot.lock().unwrap() = Some(dc),
                 _ => {}
             }
             Box::pin(async {})
         }));
+        {
+            let (shared, stop, rt) = (self.shared.clone(), stop.clone(), tokio::runtime::Handle::current());
+            pc.on_track(Box::new(move |track, _, _| {
+                let ctx = shared.ctx.clone();
+                let repaint = move || ctx.request_repaint();
+                stream::view(track, reports.clone(), shared.canvas.clone(), shared.stats.clone(), repaint, rt.clone(), stop.clone());
+                Box::pin(async {})
+            }));
+        }
 
-        Ok(Session { role: Role::Viewer, peer, pc, stop, input_dc: input_slot, clip: clip_slot })
+        Ok(Session { n, role: Role::Viewer, peer, peer_v, token, live: false, was_live: false, lost_at: None, pc, stop, input_dc: input_slot, clip: clip_slot })
     }
 
     async fn on_cmd(&mut self, cmd: UiCmd) {
@@ -418,13 +796,10 @@ impl Core {
                 if self.session.is_some() {
                     return self.emit(CoreEvent::ConnectError(t(K::InOtherSession).into()));
                 }
-                self.pending_connect = Some(id.clone());
-                self.send(json!({"type": "connect", "to": id, "password": password}));
-                let internal = self.internal.clone();
-                tokio::spawn(async move {
-                    tokio::time::sleep(Duration::from_secs(15)).await;
-                    let _ = internal.send(Internal::PeerGone(id, "__timeout".into()));
-                });
+                self.send(json!({"type": "connect", "to": id, "password": password, "v": proto::VERSION}));
+                let n = self.next_n();
+                self.pending_connect = Some((n, id));
+                self.after(CONNECT_TIMEOUT, Internal::ConnectTimeout(n));
             }
             UiCmd::Disconnect => self.end_session(None, true).await,
             UiCmd::Input(ev) => {
@@ -452,24 +827,118 @@ impl Core {
                     let _ = self.cmd_tx.send(UiCmd::Input(Input::Key { k: k.into(), down }));
                 }
             }
-            UiCmd::Reconnect => {}
+            UiCmd::Answer { ask, allow } => match self.ask.take() {
+                Some(a) if a.n == ask && allow => self.accept(a.from, a.peer_v).await,
+                Some(a) if a.n == ask => {
+                    self.ask = Some(a);
+                    self.decline("denied", K::Denied);
+                    self.rotate_password(); // they know the password but are not welcome
+                }
+                other => self.ask = other,
+            },
+            UiCmd::Control(c) => {
+                let s = self.session.as_ref().filter(|s| s.role == Role::Viewer && s.peer_v >= 1);
+                let dc = s.and_then(|s| s.input_dc.lock().unwrap().clone());
+                if let Some(dc) = dc {
+                    send_control(&dc, &c).await;
+                }
+            }
+            UiCmd::Reconnect => {} // handled by run()
         }
     }
 
     async fn on_internal(&mut self, ev: Internal) {
         match ev {
-            Internal::PeerGone(peer, reason) if reason == "__timeout" => {
-                if self.pending_connect.as_deref() == Some(&peer) && self.session.is_none() {
+            Internal::State(n, st) => self.on_state(n, st).await,
+            Internal::PeerBye(n) => {
+                if self.session.as_ref().is_some_and(|s| s.n == n) {
+                    self.end_session(Some(t(K::PeerLeft).into()), false).await;
+                }
+            }
+            Internal::SetupTimeout(n) => {
+                if self.session.as_ref().is_some_and(|s| s.n == n && !s.live && !s.stop.load(Ordering::Relaxed)) {
+                    self.connection_lost(n).await;
+                }
+            }
+            Internal::Resume(n) => self.try_resume(n).await,
+            Internal::ConnectTimeout(n) => {
+                if self.pending_connect.as_ref().is_some_and(|(p, _)| *p == n) {
                     self.pending_connect = None;
                     self.emit(CoreEvent::ConnectError(t(K::Timeout).into()));
                 }
             }
-            Internal::PeerGone(peer, reason) => {
-                if self.session.as_ref().map(|s| s.peer == peer).unwrap_or(false) {
-                    self.end_session(Some(reason), true).await;
+            Internal::AskTimeout(n) => {
+                if self.ask.as_ref().is_some_and(|a| a.n == n) {
+                    self.decline("no_answer", K::NoAnswer);
                 }
             }
         }
+    }
+
+    /// The connection to the server is gone. The session, if any, goes on without it.
+    fn server_lost(&mut self, reason: K) {
+        self.out = None;
+        if self.ask.take().is_some() {
+            self.emit(CoreEvent::AskGone); // the server has forgotten the request
+        }
+        if self.pending_connect.take().is_some() {
+            self.emit(CoreEvent::ConnectError(t(reason).into()));
+        }
+    }
+
+    /// Wait for `fut` while the session keeps working. None = the user asked to reconnect to the server.
+    async fn meanwhile<T>(
+        &mut self,
+        cmd_rx: &mut UnboundedReceiver<UiCmd>,
+        internal_rx: &mut UnboundedReceiver<Internal>,
+        fut: impl std::future::Future<Output = T>,
+    ) -> Option<T> {
+        tokio::pin!(fut);
+        loop {
+            tokio::select! {
+                v = &mut fut => return Some(v),
+                Some(c) = cmd_rx.recv() => {
+                    if matches!(c, UiCmd::Reconnect) { return None; }
+                    self.on_cmd(c).await;
+                }
+                Some(i) = internal_rx.recv() => self.on_internal(i).await,
+            }
+        }
+    }
+}
+
+async fn send_control(dc: &RTCDataChannel, c: &Control) {
+    if let Ok(data) = serde_json::to_vec(c) {
+        let _ = dc.send(&Bytes::from(data)).await;
+    }
+}
+
+/// Tell the viewer about the mouse pointer, the monitors and what it may do, for as long as the session lasts.
+async fn send_state(dc: Arc<RTCDataChannel>, stop: Arc<AtomicBool>, pictures: Arc<HostStream>, shared: Arc<Shared>) {
+    let (mut last, mut encoder, mut access, mut screens) = (None, String::new(), None, (Vec::new(), 0));
+    while !stop.load(Ordering::Relaxed) && dc.ready_state() == RTCDataChannelState::Open {
+        let allowed = (shared.allow_control.load(Ordering::Relaxed), shared.allow_files.load(Ordering::Relaxed));
+        if access != Some(allowed) {
+            access = Some(allowed);
+            send_control(&dc, &Control::Access { control: allowed.0, files: allowed.1, os: std::env::consts::OS.into() }).await;
+        }
+        let current = pictures.current();
+        let now = (pictures.screens.lock().unwrap().clone(), current.as_ref().map_or(0, |s| s.id));
+        if now != screens {
+            screens = now;
+            send_control(&dc, &Control::Screens { list: screens.0.clone(), current: screens.1 }).await;
+        }
+        let now = stream::pointer(current);
+        if let Some((x, y, icon)) = now.filter(|p| last != Some(*p)) {
+            send_control(&dc, &Control::Cursor { x, y, icon: icon.into() }).await;
+        }
+        last = now;
+        let e = pictures.encoder.lock().unwrap().clone();
+        if e != encoder {
+            send_control(&dc, &Control::Info { encoder: e.clone() }).await;
+            encoder = e;
+        }
+        tokio::time::sleep(Duration::from_millis(16)).await;
     }
 }
 
@@ -481,7 +950,19 @@ async fn new_peer() -> anyhow::Result<Arc<RTCPeerConnection>> {
     let mut m = MediaEngine::default();
     m.register_default_codecs()?;
     let registry = register_default_interceptors(Registry::new(), &mut m)?;
-    let api = APIBuilder::new().with_media_engine(m).with_interceptor_registry(registry).build();
+    // Notice a broken connection after about 10 seconds (the default is 30)
+    let mut settings = SettingEngine::default();
+    settings.set_ice_timeouts(Some(Duration::from_secs(4)), Some(Duration::from_secs(6)), Some(Duration::from_secs(1)));
+    #[cfg(debug_assertions)]
+    if let Some(net) = crate::netsim::from_env().await {
+        settings.set_udp_network(net);
+        // All candidates share the one simulated socket, which only works with a single address
+        let probe = std::net::UdpSocket::bind("0.0.0.0:0")?;
+        probe.connect("192.0.2.1:9")?; // sends nothing, only selects the interface
+        let ours = probe.local_addr()?.ip();
+        settings.set_ip_filter(Box::new(move |ip| ip == ours));
+    }
+    let api = APIBuilder::new().with_setting_engine(settings).with_media_engine(m).with_interceptor_registry(registry).build();
     let cfg = RTCConfiguration {
         ice_servers: vec![RTCIceServer {
             urls: vec!["stun:stun.l.google.com:19302".into(), "stun:stun1.l.google.com:19302".into()],
@@ -500,38 +981,50 @@ async fn gather(pc: &Arc<RTCPeerConnection>, desc: RTCSessionDescription) -> any
     pc.local_description().await.ok_or_else(|| anyhow::anyhow!("no local description"))
 }
 
-/// Main loop of the core, runs for the lifetime of the app.
+/// Main loop of the core, runs for the lifetime of the app. The core outlives connections to the server,
+/// because sessions do not need it once the two machines are connected.
 pub async fn run(
     shared: Arc<Shared>,
     cmd_tx: UnboundedSender<UiCmd>,
     mut cmd_rx: UnboundedReceiver<UiCmd>,
     ui: std::sync::mpsc::Sender<CoreEvent>,
 ) {
-    let mut backoff = 1u64;
-    let mut my_id = config::load_id();
     let key = config::load_or_create_key();
-    let mut attempts = Attempts::default(); // kept across reconnections to the server
+    let (internal_tx, mut internal_rx) = unbounded_channel::<Internal>();
+    let mut core = Core {
+        shared,
+        ui,
+        cmd_tx,
+        out: None,
+        internal: internal_tx,
+        my_id: config::load_id(),
+        session: None,
+        pending_connect: None,
+        ask: None,
+        counter: 0,
+        attempts: Attempts::default(),
+        server_error: None,
+    };
+    let status = |core: &Core, text: String| core.emit(CoreEvent::Server { text, ok: false });
+    let mut backoff = 1u64;
     loop {
-        let emit = |text: String, ok: bool| {
-            let _ = ui.send(CoreEvent::Server { text, ok });
-            shared.ctx.request_repaint();
-        };
-        emit(t(K::FindingServer).into(), false);
-        let url = tokio::task::spawn_blocking(config::resolve_server).await.unwrap_or_default();
-        emit(tf(K::ConnectingTo, &[&url]), false);
+        // `meanwhile` returns None if the user asked to reconnect: start over right away
+        status(&core, t(K::FindingServer).into());
+        let resolve = async { tokio::task::spawn_blocking(config::resolve_server).await.unwrap_or_default() };
+        let Some(url) = core.meanwhile(&mut cmd_rx, &mut internal_rx, resolve).await else { continue };
+        status(&core, tf(K::ConnectingTo, &[&url]));
 
-        let conn = tokio::time::timeout(Duration::from_secs(15), tokio_tungstenite::connect_async(url.as_str())).await;
+        let connect = tokio::time::timeout(Duration::from_secs(15), tokio_tungstenite::connect_async(url.as_str()));
+        let Some(conn) = core.meanwhile(&mut cmd_rx, &mut internal_rx, connect).await else { continue };
         let ws = match conn {
             Ok(Ok((ws, _))) => ws,
-            Ok(Err(e)) => {
-                emit(tf(K::ServerFail, &[&e, &backoff]), false);
-                wait_or_reconnect(&mut cmd_rx, backoff).await;
-                backoff = (backoff * 2).min(30);
-                continue;
-            }
-            Err(_) => {
-                emit(tf(K::ServerNoResp, &[&backoff]), false);
-                wait_or_reconnect(&mut cmd_rx, backoff).await;
+            failed => {
+                let text = match failed {
+                    Ok(Err(e)) => tf(K::ServerFail, &[&e, &backoff]),
+                    _ => tf(K::ServerNoResp, &[&backoff]),
+                };
+                status(&core, text);
+                core.meanwhile(&mut cmd_rx, &mut internal_rx, tokio::time::sleep(Duration::from_secs(backoff))).await;
                 backoff = (backoff * 2).min(30);
                 continue;
             }
@@ -539,20 +1032,9 @@ pub async fn run(
         backoff = 1;
         let (mut sink, mut stream) = ws.split();
         let (out_tx, mut out_rx) = unbounded_channel::<Value>();
-        let (internal_tx, mut internal_rx) = unbounded_channel::<Internal>();
-        let mut core = Core {
-            shared: shared.clone(),
-            ui: ui.clone(),
-            cmd_tx: cmd_tx.clone(),
-            out: out_tx,
-            internal: internal_tx,
-            my_id: my_id.clone(),
-            session: None,
-            pending_connect: None,
-            attempts: std::mem::take(&mut attempts),
-            server_error: None,
-        };
-        core.send(json!({"type": "register", "id": my_id, "key": key}));
+        core.out = Some(out_tx);
+        core.server_error = None;
+        core.send(json!({"type": "register", "id": core.my_id, "key": key, "v": proto::VERSION}));
         let mut ping = tokio::time::interval(Duration::from_secs(25));
 
         let reason = loop {
@@ -578,8 +1060,6 @@ pub async fn run(
                 }
             }
         };
-        my_id = core.my_id.clone();
-        attempts = std::mem::take(&mut core.attempts);
         let (reason, wait) = match core.server_error {
             _ if reason == K::Reconnecting => (reason, 1),
             // Reconnecting by itself would make the two instances throw each other out forever
@@ -587,23 +1067,9 @@ pub async fn run(
             Some(ServerError::RateLimited) => (K::RateLimited, 30),
             None => (reason, 1),
         };
-        core.end_session(Some(t(reason).into()), false).await;
-        emit(t(reason).into(), false);
-        wait_or_reconnect(&mut cmd_rx, wait).await;
-    }
-}
-
-async fn wait_or_reconnect(cmd_rx: &mut UnboundedReceiver<UiCmd>, secs: u64) {
-    let deadline = tokio::time::sleep(Duration::from_secs(secs));
-    tokio::pin!(deadline);
-    loop {
-        tokio::select! {
-            _ = &mut deadline => return,
-            c = cmd_rx.recv() => match c {
-                Some(UiCmd::Reconnect) | None => return,
-                _ => {}
-            }
-        }
+        core.server_lost(reason);
+        status(&core, t(reason).into());
+        core.meanwhile(&mut cmd_rx, &mut internal_rx, tokio::time::sleep(Duration::from_secs(wait))).await;
     }
 }
 

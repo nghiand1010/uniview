@@ -1,4 +1,4 @@
-//! Screen capture + H.264 encoding (host) and decoding (viewer).
+//! Screen capture, and the H.264 stream for versions before 0.4 (see stream.rs for the current one).
 
 use crate::proto;
 use bytes::Bytes;
@@ -19,15 +19,42 @@ const MAX_WIDTH: u32 = 1920;
 const MAX_BUFFERED: usize = 192 * 1024;
 const BITRATE: u32 = 3_000_000;
 
-fn primary_monitor() -> anyhow::Result<xcap::Monitor> {
+/// The monitor with this number, otherwise the primary one
+fn monitor(id: u32) -> anyhow::Result<xcap::Monitor> {
     let monitors = xcap::Monitor::all()?;
-    let primary = monitors.iter().position(|m| m.is_primary().unwrap_or(false)).unwrap_or(0);
-    monitors.into_iter().nth(primary).ok_or_else(|| anyhow::anyhow!("no monitor found"))
+    let wanted = monitors.iter().position(|m| id != 0 && m.id().is_ok_and(|i| i == id || fake(i) == Some(id)));
+    let i = wanted.or_else(|| monitors.iter().position(|m| m.is_primary().unwrap_or(false))).unwrap_or(0);
+    monitors.into_iter().nth(i).ok_or_else(|| anyhow::anyhow!("no monitor found"))
+}
+
+/// For tests on computers with one monitor: UNIVIEW_FAKE_SCREEN=1 makes each monitor appear twice.
+fn fake(id: u32) -> Option<u32> {
+    (cfg!(debug_assertions) && std::env::var_os("UNIVIEW_FAKE_SCREEN").is_some()).then(|| id ^ 1 << 31)
+}
+
+pub fn screens() -> Vec<proto::Screen> {
+    let describe = |m: &xcap::Monitor| {
+        Some(proto::Screen {
+            id: m.id().ok()?,
+            name: m.friendly_name().or_else(|_| m.name()).unwrap_or_default(),
+            x: m.x().ok()?,
+            y: m.y().ok()?,
+            w: m.width().ok()?,
+            h: m.height().ok()?,
+            primary: m.is_primary().unwrap_or(false),
+        })
+    };
+    let mut list: Vec<_> = xcap::Monitor::all().unwrap_or_default().iter().filter_map(describe).collect();
+    let copies: Vec<_> = list.iter().filter_map(|s| Some(proto::Screen { id: fake(s.id)?, primary: false, ..s.clone() })).collect();
+    list.extend(copies);
+    // The same order as on the desk
+    list.sort_by_key(|s| (s.x, s.y));
+    list
 }
 
 /// RGBA -> I420 (BT.601), also rounds to even dimensions and downscales by 1/2 if the screen is very wide (2K/4K).
 /// Hand-written with integer math because openh264's generic converter is slow (~70ms/frame).
-fn rgba_to_i420(sw: u32, sh: u32, src: &[u8]) -> (u32, u32, Vec<u8>) {
+pub fn rgba_to_i420(sw: u32, sh: u32, src: &[u8]) -> (u32, u32, Vec<u8>) {
     let step = if sw > MAX_WIDTH { 2usize } else { 1 };
     let (sw, sh) = (sw as usize, sh as usize);
     let w = (sw / step) & !1;
@@ -66,18 +93,20 @@ fn rgba_to_i420(sw: u32, sh: u32, src: &[u8]) -> (u32, u32, Vec<u8>) {
 }
 
 /// Frame source: continuous capture (Windows/macOS) or one screenshot at a time (Linux / fallback).
-enum Source {
+pub enum Source {
+    #[cfg_attr(not(any(target_os = "windows", target_os = "macos")), allow(dead_code))]
     Stream { _rec: xcap::VideoRecorder, rx: xcap::FrameReceiver },
     Shot(xcap::Monitor),
 }
 
 impl Source {
-    fn open() -> anyhow::Result<Self> {
-        let monitor = primary_monitor()?;
+    pub fn open(fps: u32, screen: u32) -> anyhow::Result<Self> {
+        let _ = fps; // only for continuous capture
+        let monitor = monitor(screen)?;
         // Linux: xcap has no continuous capture yet -> take individual screenshots
         #[cfg(any(target_os = "windows", target_os = "macos"))]
         {
-            let opts = xcap::VideoRecorderOptions::default().fps(FPS);
+            let opts = xcap::VideoRecorderOptions::default().fps(fps);
             match monitor.video_recorder_with_options(opts) {
                 Ok((rec, rx)) => match rec.start() {
                     Ok(()) => return Ok(Source::Stream { _rec: rec, rx }),
@@ -89,11 +118,18 @@ impl Source {
         Ok(Source::Shot(monitor))
     }
 
-    /// New frame (width, height, RGBA). None = screen unchanged / no new frame yet.
-    fn next(&mut self) -> Option<(u32, u32, Vec<u8>)> {
+    /// Screenshots have no pace of their own: keep to about 30 per second.
+    pub fn pace(&self, since: Instant) {
+        if let Source::Shot(_) = self {
+            std::thread::sleep(Duration::from_millis(33).saturating_sub(since.elapsed()));
+        }
+    }
+
+    /// New frame (width, height, RGBA). None = screen unchanged / no new frame within `wait`.
+    pub fn next(&mut self, wait: Duration) -> Option<(u32, u32, Vec<u8>)> {
         match self {
             Source::Stream { rx, .. } => {
-                let mut frame = rx.recv_timeout(Duration::from_millis(200)).ok()?;
+                let mut frame = rx.recv_timeout(wait).ok()?;
                 while let Ok(f) = rx.try_recv() {
                     frame = f; // keep only the newest frame
                 }
@@ -111,7 +147,7 @@ impl Source {
     }
 }
 
-fn new_encoder() -> anyhow::Result<Encoder> {
+pub fn new_encoder() -> anyhow::Result<Encoder> {
     use openh264::encoder::{BitRate, Complexity, FrameRate, UsageType};
     let cfg = EncoderConfig::new()
         .usage_type(UsageType::ScreenContentRealTime)
@@ -123,7 +159,7 @@ fn new_encoder() -> anyhow::Result<Encoder> {
 
 /// Host-side loop: capture -> encode -> send, until `stop`.
 pub fn stream_screen(dc: Arc<RTCDataChannel>, rt: Handle, stop: Arc<AtomicBool>, keyframe: Arc<AtomicBool>) {
-    let mut source = match Source::open() {
+    let mut source = match Source::open(FPS, 0) {
         Ok(s) => s,
         Err(e) => {
             log::error!("failed to open screen: {e}");
@@ -143,7 +179,7 @@ pub fn stream_screen(dc: Arc<RTCDataChannel>, rt: Handle, stop: Arc<AtomicBool>,
             continue;
         }
         let want_key = keyframe.swap(false, Ordering::Relaxed);
-        let (w, h, i420) = match source.next() {
+        let (w, h, i420) = match source.next(Duration::from_millis(200)) {
             Some((sw, sh, raw)) => {
                 let p = rgba_to_i420(sw, sh, &raw);
                 last = Some(p.clone());
@@ -214,8 +250,7 @@ pub fn stream_screen(dc: Arc<RTCDataChannel>, rt: Handle, stop: Arc<AtomicBool>,
 pub struct Frame {
     pub width: usize,
     pub height: usize,
-    /// Ready for upload as a texture: built on the decode thread so the UI thread only uploads it
-    pub image: eframe::egui::ColorImage,
+    pub rgba: Vec<u8>,
 }
 
 /// Viewer-side decoder. `on_frame` receives new images; `on_error` is used to request a keyframe.
@@ -248,9 +283,7 @@ pub fn spawn_decoder(
                             let (w, h) = yuv.dimensions();
                             let mut rgba = vec![0u8; w * h * 4];
                             yuv.write_rgba8(&mut rgba);
-                            // Opaque pixels: premultiplied == unmultiplied, so no per-pixel conversion needed
-                            let image = eframe::egui::ColorImage::from_rgba_premultiplied([w, h], &rgba);
-                            on_frame(Frame { width: w, height: h, image });
+                            on_frame(Frame { width: w, height: h, rgba });
                         }
                         Ok(_) => {}
                         Err(e) => {

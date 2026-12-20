@@ -1,20 +1,32 @@
 #![cfg_attr(all(not(debug_assertions), target_os = "windows"), windows_subsystem = "windows")]
 //! Uniview – free remote desktop control (Rust version).
 
+#[cfg(test)]
+mod bench;
 mod clipboard;
+mod codec;
+#[cfg(windows)]
+mod codec_win;
 mod config;
+mod convert;
 mod core;
+mod files;
 mod i18n;
 mod inject;
+mod keys;
+#[cfg(debug_assertions)]
+mod netsim;
 mod proto;
+mod screen;
+mod stream;
+mod transport;
 mod video;
 
 use crate::core::{CoreEvent, Shared, UiCmd};
 use crate::i18n::{t, tf, Lang, K};
 use egui::{Color32, Key, Modifiers, RichText, Vec2};
-use proto::Input;
-use rand::Rng;
-use std::sync::atomic::{AtomicBool, Ordering};
+use proto::{Control, Input};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -36,12 +48,6 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
     eframe::run_native("Uniview", options, Box::new(|cc| Ok(Box::new(App::new(cc)))))
-}
-
-fn new_password() -> String {
-    const CHARS: &[u8] = b"abcdefghjkmnpqrstuvwxyz23456789";
-    let mut rng = rand::thread_rng();
-    (0..6).map(|_| CHARS[rng.gen_range(0..CHARS.len())] as char).collect()
 }
 
 fn format_id(id: &str) -> String {
@@ -147,6 +153,15 @@ enum Mode {
     Viewer { peer: String, state: String },
 }
 
+/// Someone with the right password is waiting for permission to connect.
+struct AskDialog {
+    files: bool,
+    ask: u64,
+    peer: String,
+    since: std::time::Instant,
+    timeout: std::time::Duration,
+}
+
 struct App {
     shared: Arc<Shared>,
     cmd: UnboundedSender<UiCmd>,
@@ -160,6 +175,25 @@ struct App {
     error: String,
     mode: Mode,
     hosting: Option<String>,
+    ask: Option<AskDialog>,
+    /// What the user allowed in the dialog for the session about to start: control (or only viewing), files
+    granted: Option<(bool, bool)>,
+    /// The same settings to go back to after a session with its own choice
+    allowed_before: Option<(bool, bool)>,
+    connecting_since: std::time::Instant,
+    pointer_moved: std::time::Instant,
+    /// Prefer sharp over fluent video
+    sharp: bool,
+    show_stats: bool,
+    /// Catches Alt+Tab, the Windows key and so on during a session
+    #[cfg(windows)]
+    hook: Option<keys::Hook>,
+    system_keys: bool,
+    /// Pressed keys that were caught by the hook
+    held: std::collections::BTreeSet<&'static str>,
+    show_files: bool,
+    /// Number of files known when the list was last shown: new ones open it
+    files_seen: usize,
     texture: Option<egui::TextureHandle>,
     video_size: Vec2,
     last_mods: Modifiers,
@@ -195,9 +229,23 @@ impl App {
         });
 
         let shared = Arc::new(Shared {
-            password: Mutex::new(std::env::var("UNIVIEW_PASSWORD").unwrap_or_else(|_| new_password())),
+            password: Mutex::new(std::env::var("UNIVIEW_PASSWORD").unwrap_or_else(|_| config::new_password())),
+            ask_first: AtomicBool::new(config::load_flag("ask_first", true)),
+            // A password fixed through the environment stays fixed unless the user says otherwise
+            rotate_password: AtomicBool::new(config::load_flag("rotate_password", std::env::var_os("UNIVIEW_PASSWORD").is_none())),
             allow_control: AtomicBool::new(std::env::var_os("UNIVIEW_VIEW_ONLY").is_none()),
-            frame: Mutex::new(None),
+            canvas: Arc::default(),
+            stats: Arc::default(),
+            cursor: Mutex::default(),
+            encoder: Mutex::default(),
+            access: Mutex::default(),
+            screens: Mutex::default(),
+            screen: AtomicU32::new(0),
+            allow_files: AtomicBool::new(config::load_flag("allow_files", true)),
+            files: {
+                let ctx = cc.egui_ctx.clone();
+                files::Files::new(move || ctx.request_repaint())
+            },
             ctx: cc.egui_ctx.clone(),
         });
         let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
@@ -227,6 +275,19 @@ impl App {
             error: String::new(),
             mode: Mode::Home,
             hosting: None,
+            ask: None,
+            granted: None,
+            allowed_before: None,
+            connecting_since: std::time::Instant::now(),
+            pointer_moved: std::time::Instant::now(),
+            sharp: config::load_flag("sharp", false),
+            show_stats: std::env::var_os("UNIVIEW_STATS").is_some(),
+            #[cfg(windows)]
+            hook: None,
+            system_keys: config::load_flag("system_keys", true),
+            held: Default::default(),
+            show_files: false,
+            files_seen: 0,
             texture: None,
             video_size: Vec2::ZERO,
             last_mods: Modifiers::NONE,
@@ -268,6 +329,10 @@ impl App {
                     self.connecting = false;
                     self.error.clear();
                     self.texture = None;
+                    #[cfg(windows)]
+                    {
+                        self.hook = keys::Hook::new(&self.shared.ctx);
+                    }
                     self.mode = Mode::Viewer { peer, state: t(K::StConnecting).into() };
                 }
                 CoreEvent::ViewerState(s) => {
@@ -276,16 +341,41 @@ impl App {
                         *state = s;
                     }
                 }
+                CoreEvent::Ask { ask, peer, timeout } => {
+                    log::info!("{peer} asks to connect");
+                    self.ask = Some(AskDialog { files: self.shared.allow_files.load(Ordering::Relaxed), ask, peer, since: std::time::Instant::now(), timeout });
+                    let ctx = &self.shared.ctx;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Critical));
+                }
+                CoreEvent::AskGone => {
+                    log::info!("question withdrawn");
+                    self.ask = None;
+                    self.granted = None; // answered too late
+                }
                 CoreEvent::HostStarted(peer) => {
                     log::info!("hosting for {peer}");
+                    if let Some((control, files)) = self.granted.take() {
+                        let before = (&self.shared.allow_control, &self.shared.allow_files);
+                        self.allowed_before = Some((before.0.swap(control, Ordering::Relaxed), before.1.swap(files, Ordering::Relaxed)));
+                    }
                     self.error.clear();
                     self.hosting = Some(peer);
                 }
                 CoreEvent::SessionEnded(reason) => {
                     log::info!("session ended: {reason:?}");
                     self.release_viewer_keys();
+                    #[cfg(windows)]
+                    {
+                        self.hook = None;
+                    }
                     self.mode = Mode::Home;
                     self.hosting = None;
+                    if let Some((control, files)) = self.allowed_before.take() {
+                        self.shared.allow_control.store(control, Ordering::Relaxed);
+                        self.shared.allow_files.store(files, Ordering::Relaxed);
+                    }
                     self.connecting = false;
                     self.texture = None;
                     if let Some(r) = reason {
@@ -296,8 +386,19 @@ impl App {
         }
     }
 
-    fn send_input(&self, ev: Input) {
+    fn send_input(&self, mut ev: Input) {
+        if let Input::Key { k, .. } = &mut ev {
+            let there = self.shared.access.lock().unwrap().as_ref().map(|a| a.os == "macos");
+            let here = cfg!(target_os = "macos");
+            *k = keys::translate(k, here, there.unwrap_or(here)).into();
+        }
         let _ = self.cmd.send(UiCmd::Input(ev));
+    }
+
+    /// Press several keys together on the other computer.
+    fn chord(&self, names: &[&str]) {
+        names.iter().for_each(|k| self.send_input(Input::Key { k: k.to_string(), down: true }));
+        names.iter().rev().for_each(|k| self.send_input(Input::Key { k: k.to_string(), down: false }));
     }
 
     fn release_viewer_keys(&mut self) {
@@ -308,6 +409,9 @@ impl App {
             }
         }
         self.last_mods = Modifiers::NONE;
+        for k in std::mem::take(&mut self.held) {
+            self.send_input(Input::Key { k: k.into(), down: false });
+        }
     }
 
     fn connect(&mut self) {
@@ -326,6 +430,7 @@ impl App {
             return;
         }
         self.connecting = true;
+        self.connecting_since = std::time::Instant::now();
         let _ = self.cmd.send(UiCmd::Connect { id, password: self.partner_pass.trim().to_string() });
     }
 
@@ -369,7 +474,7 @@ impl App {
                         ui.label(RichText::new(&pass).size(26.0).strong().monospace());
                         self.copy_button(ui, 2, pass.clone());
                         if ui.button(t(K::NewPw)).on_hover_text(t(K::NewPwHint)).clicked() {
-                            *self.shared.password.lock().unwrap() = new_password();
+                            *self.shared.password.lock().unwrap() = config::new_password();
                         }
                     });
                     if let Some(id) = self.my_id.clone() {
@@ -380,6 +485,17 @@ impl App {
                     let mut allow = self.shared.allow_control.load(Ordering::Relaxed);
                     if ui.checkbox(&mut allow, t(K::AllowControl)).changed() {
                         self.shared.allow_control.store(allow, Ordering::Relaxed);
+                    }
+                    for (flag, name, text) in [
+                        (&self.shared.allow_files, "allow_files", K::AllowFiles),
+                        (&self.shared.ask_first, "ask_first", K::AskSetting),
+                        (&self.shared.rotate_password, "rotate_password", K::RotateSetting),
+                    ] {
+                        let mut on = flag.load(Ordering::Relaxed);
+                        if ui.checkbox(&mut on, t(text)).changed() {
+                            flag.store(on, Ordering::Relaxed);
+                            config::save_flag(name, on);
+                        }
                     }
                     if cfg!(target_os = "macos") {
                         ui.label(RichText::new(t(K::MacPerm)).color(Color32::from_rgb(251, 191, 36)).size(12.0));
@@ -413,6 +529,14 @@ impl App {
                     if (ui.add_enabled(!self.connecting, btn).clicked() || enter) && !self.connecting {
                         self.connect();
                     }
+                    // No quick answer: the other computer is probably asking its user
+                    if self.connecting {
+                        if self.connecting_since.elapsed().as_secs() >= 2 {
+                            ui.label(RichText::new(t(K::WaitAccept)).color(MUTED));
+                        } else {
+                            ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+                        }
+                    }
                     if !self.error.is_empty() {
                         ui.label(RichText::new(&self.error).color(Color32::from_rgb(248, 113, 113)));
                     }
@@ -435,21 +559,37 @@ impl App {
     }
 
     // ---------------- View / control screen ----------------
+    /// Upload the rows of the remote screen that changed.
+    fn update_texture(&mut self, ctx: &egui::Context) {
+        let mut c = self.shared.canvas.lock().unwrap();
+        let (w, h) = (c.grid.w, c.grid.h);
+        if w == 0 {
+            return;
+        }
+        let fresh = self.texture.as_ref().is_none_or(|t| t.resolution() != [w, h]);
+        let (from, to) = match c.dirty.take() {
+            _ if fresh => (0, h),
+            Some(d) => d,
+            None => return,
+        };
+        // Opaque pixels: premultiplied == unmultiplied, so no per-pixel conversion needed
+        let img = egui::ColorImage::from_rgba_premultiplied([w, to - from], &c.rgba[from * w * 4..to * w * 4]);
+        drop(c);
+        match &mut self.texture {
+            Some(t) if !fresh => t.set_partial([0, from], img, egui::TextureOptions::LINEAR),
+            _ => self.texture = Some(ctx.load_texture("remote", img, egui::TextureOptions::LINEAR)),
+        }
+        self.video_size = egui::vec2(w as f32, h as f32);
+        self.frame_times.push_back(std::time::Instant::now());
+    }
+
     fn ui_viewer(&mut self, root: &mut egui::Ui) {
         let ctx = &root.ctx().clone();
         let (peer, state) = match &self.mode {
             Mode::Viewer { peer, state } => (peer.clone(), state.clone()),
             _ => return,
         };
-        if let Some(frame) = self.shared.frame.lock().unwrap().take() {
-            let img = frame.image;
-            self.video_size = egui::vec2(frame.width as f32, frame.height as f32);
-            self.frame_times.push_back(std::time::Instant::now());
-            match &mut self.texture {
-                Some(t) => t.set(img, egui::TextureOptions::LINEAR),
-                None => self.texture = Some(ctx.load_texture("remote", img, egui::TextureOptions::LINEAR)),
-            }
-        }
+        self.update_texture(ctx);
 
         let mut disconnect = false;
         egui::Panel::top("toolbar").frame(egui::Frame::new().fill(CARD).inner_margin(6.0)).show(root, |ui| {
@@ -459,7 +599,19 @@ impl App {
                 while self.frame_times.front().is_some_and(|t| t.elapsed().as_secs_f32() > 1.0) {
                     self.frame_times.pop_front();
                 }
-                ui.label(RichText::new(format!("{} fps", self.frame_times.len())).color(MUTED).monospace());
+                if ui.selectable_label(self.show_stats, RichText::new(format!("{} fps", self.frame_times.len())).monospace()).clicked() {
+                    self.show_stats = !self.show_stats;
+                }
+                let before = self.sharp;
+                ui.selectable_value(&mut self.sharp, false, t(K::Smooth));
+                ui.selectable_value(&mut self.sharp, true, t(K::Sharp));
+                if self.sharp != before {
+                    config::save_flag("sharp", self.sharp);
+                    let _ = self.cmd.send(UiCmd::Control(Control::Quality { sharp: self.sharp }));
+                }
+                self.screen_picker(ui);
+                self.keys_menu(ui);
+                self.files_button(ui);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.add(egui::Button::new(RichText::new(t(K::Disconnect)).color(Color32::WHITE)).fill(RED)).clicked() {
                         disconnect = true;
@@ -489,8 +641,12 @@ impl App {
                 return;
             };
             let scale = (avail.width() / self.video_size.x).min(avail.height() / self.video_size.y);
+            // Never between two pixels of our screen, and without scaling if that nearly fits: sharper text
+            let ppp = ctx.pixels_per_point();
+            let scale = if (1.0..1.02).contains(&(scale * ppp)) { 1.0 / ppp } else { scale };
             let size = self.video_size * scale;
-            let rect = egui::Rect::from_center_size(avail.center(), size);
+            let corner = avail.center() - size / 2.0;
+            let rect = egui::Rect::from_min_size(egui::pos2((corner.x * ppp).round() / ppp, (corner.y * ppp).round() / ppp), size);
             ui.painter().image(tex.id(), rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
             // Enable the OS input method (Vietnamese typing via Unikey/ibus/fcitx) while controlling
             if resp.has_focus() {
@@ -504,7 +660,11 @@ impl App {
                     });
                 });
             }
-            self.capture_input(ctx, rect);
+            self.capture_input(ctx, rect, ui.layer_id());
+            self.remote_pointer(ctx, ui, rect);
+            if self.show_stats {
+                self.ui_stats(ui, rect);
+            }
         });
 
         if disconnect {
@@ -513,14 +673,275 @@ impl App {
         }
     }
 
-    fn capture_input(&mut self, ctx: &egui::Context, rect: egui::Rect) {
+    /// Our own pointer takes the shape of the remote one. If the remote pointer is somewhere else (moved by the
+    /// person there, or we may only watch), it is drawn as well.
+    fn remote_pointer(&mut self, ctx: &egui::Context, ui: &egui::Ui, rect: egui::Rect) {
+        let Some((x, y, icon)) = self.shared.cursor.lock().unwrap().clone() else { return };
+        let here = ctx.input(|i| i.pointer.hover_pos()).filter(|p| rect.contains(*p));
+        let there = rect.min + egui::vec2(x * rect.width(), y * rect.height());
+        let ours = here.is_some_and(|p| p.distance(there) < 8.0) || self.pointer_moved.elapsed().as_millis() < 400;
+        if ours {
+            if here.is_some() {
+                use egui::CursorIcon::*;
+                ctx.set_cursor_icon(match icon.as_str() {
+                    "text" => Text,
+                    "hand" => PointingHand,
+                    "wait" => Wait,
+                    "progress" => Progress,
+                    "cross" => Crosshair,
+                    "ew" => ResizeHorizontal,
+                    "ns" => ResizeVertical,
+                    "nwse" => ResizeNwSe,
+                    "nesw" => ResizeNeSw,
+                    "move" => Move,
+                    "no" => NotAllowed,
+                    "none" => None,
+                    _ => Default,
+                });
+            }
+            ctx.request_repaint_after(std::time::Duration::from_millis(400));
+        } else if icon != "none" {
+            let p = |x: f32, y: f32| there + egui::vec2(x, y);
+            let shape = vec![p(0.0, 0.0), p(0.0, 16.0), p(4.5, 12.0), p(11.5, 11.5)];
+            ui.painter().add(egui::Shape::convex_polygon(shape, Color32::WHITE, egui::Stroke::new(1.5, Color32::BLACK)));
+        }
+    }
+
+    fn ui_stats(&self, ui: &egui::Ui, rect: egui::Rect) {
+        let s = self.shared.stats.lock().unwrap().clone();
+        let encoder = self.shared.encoder.lock().unwrap().clone();
+        let text = format!(
+            "{}x{}   {} fps\n{:.0} ms   (ping {} ms)\n{:.1} Mbps   lost {}\nvideo {:.0}%   {encoder}",
+            self.video_size.x, self.video_size.y, s.fps, s.latency_ms, s.rtt_ms, s.mbps, s.lost, s.video * 100.0
+        );
+        let painter = ui.painter();
+        let galley = painter.layout_no_wrap(text, egui::FontId::monospace(12.0), Color32::WHITE);
+        let at = rect.min + egui::vec2(12.0, 12.0);
+        painter.rect_filled(egui::Rect::from_min_size(at, galley.size()).expand(6.0), 4.0, Color32::from_black_alpha(180));
+        painter.galley(at, galley, Color32::WHITE);
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
+    }
+
+    fn screen_picker(&mut self, ui: &mut egui::Ui) {
+        let (list, current) = self.shared.screens.lock().unwrap().clone();
+        if list.len() < 2 {
+            return;
+        }
+        let label = |i: usize| tf(K::ScreenN, &[&(i + 1)]);
+        let mut chosen = current;
+        egui::ComboBox::from_id_salt("screen")
+            .selected_text(list.iter().position(|s| s.id == current).map_or_else(String::new, label))
+            .show_ui(ui, |ui| {
+                for (i, s) in list.iter().enumerate() {
+                    let text = format!("{}{}  {}×{}  {}", label(i), if s.primary { " ★" } else { "" }, s.w, s.h, s.name);
+                    ui.selectable_value(&mut chosen, s.id, text);
+                }
+            });
+        // Testing: switch to the other screen after a few seconds
+        #[cfg(debug_assertions)]
+        if std::env::var_os("UNIVIEW_SWITCH_SCREEN").is_some() && self.shared.screen.load(Ordering::Relaxed) == 0 && self.connecting_since.elapsed().as_secs() >= 5 {
+            chosen = list.iter().find(|s| s.id != current).map_or(0, |s| s.id);
+        }
+        if chosen != current && self.shared.screen.swap(chosen, Ordering::Relaxed) != chosen {
+            let _ = self.cmd.send(UiCmd::Control(Control::Show { id: chosen }));
+        }
+    }
+
+    /// Key combinations that this computer may not let through
+    fn keys_menu(&mut self, ui: &mut egui::Ui) {
+        let access = self.shared.access.lock().unwrap().clone();
+        if access.as_ref().is_some_and(|a| !a.control) {
+            ui.label(RichText::new(t(K::ViewOnly)).color(MUTED));
+            return;
+        }
+        ui.menu_button(t(K::Keys), |ui| {
+            for (text, names) in [
+                ("Windows", &["Meta"][..]),
+                ("Alt + Tab", &["Alt", "Tab"]),
+                ("Alt + F4", &["Alt", "F4"]),
+                ("Ctrl + Shift + Esc", &["Ctrl", "Shift", "Escape"]),
+                ("Print Screen", &["PrintScreen"]),
+            ] {
+                if ui.button(text).clicked() {
+                    self.chord(names);
+                    ui.close();
+                }
+            }
+            let possible = access.is_some_and(|a| a.os != "windows");
+            let cad = ui.add_enabled(possible, egui::Button::new("Ctrl + Alt + Del")).on_disabled_hover_text(t(K::CadHint));
+            if cad.clicked() {
+                self.chord(&["Ctrl", "Alt", "Delete"]);
+                ui.close();
+            }
+            if cfg!(windows) {
+                ui.separator();
+                if ui.checkbox(&mut self.system_keys, t(K::SystemKeys)).changed() {
+                    config::save_flag("system_keys", self.system_keys);
+                }
+                ui.label(RichText::new(t(K::SystemKeysHint)).color(MUTED).size(12.0));
+            }
+        });
+    }
+
+    fn files_button(&mut self, ui: &mut egui::Ui) {
+        if !self.shared.files.connected() && self.shared.files.view().is_empty() {
+            return; // the other side has no file transfer
+        }
+        if ui.selectable_label(self.show_files, t(K::Files)).clicked() {
+            self.show_files = !self.show_files;
+        }
+    }
+
+    fn send_files(&mut self, paths: impl IntoIterator<Item = std::path::PathBuf>) {
+        for p in paths {
+            match self.shared.files.send(&p) {
+                Ok(()) => self.error.clear(),
+                Err(e) if e.kind() == std::io::ErrorKind::IsADirectory || p.is_dir() => self.error = t(K::NoFolders).into(),
+                Err(e) => self.error = tf(K::FsFailed, &[&e]),
+            }
+            self.show_files = true;
+        }
+    }
+
+    /// List of transfers, and files dropped onto the window
+    fn ui_files(&mut self, ctx: &egui::Context) {
+        let session = self.hosting.is_some() || matches!(self.mode, Mode::Viewer { .. });
+        let connected = session && self.shared.files.connected();
+        // The remote computer may not want any files
+        let may_send = connected && (self.hosting.is_some() || self.shared.access.lock().unwrap().as_ref().is_none_or(|a| a.files));
+        let (dropped, hovering) = ctx.input(|i| (i.raw.dropped_files.clone(), !i.raw.hovered_files.is_empty()));
+        if may_send {
+            self.send_files(dropped.into_iter().map(|f| f.path().to_path_buf()));
+            if hovering {
+                let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("drop")));
+                let all = ctx.content_rect();
+                p.rect_filled(all, 0.0, Color32::from_black_alpha(170));
+                p.text(all.center(), egui::Align2::CENTER_CENTER, t(K::DropHere), egui::FontId::proportional(24.0), Color32::WHITE);
+            }
+            // Testing: send a file as soon as possible
+            #[cfg(debug_assertions)]
+            if let Some(p) = std::env::var_os("UNIVIEW_SEND") {
+                std::env::remove_var("UNIVIEW_SEND");
+                self.send_files([p.into()]);
+            }
+        }
+        let list = self.shared.files.view();
+        #[cfg(debug_assertions)]
+        if std::env::var_os("UNIVIEW_TAKE_FILES").is_some() {
+            list.iter().filter(|f| f.state == files::State::Asking).for_each(|f| self.shared.files.answer(f.id, true));
+        }
+        if list.len() > self.files_seen {
+            self.show_files = true;
+        }
+        self.files_seen = list.len();
+        if !self.show_files || (list.is_empty() && !connected) {
+            return;
+        }
+        let mut open = true;
+        egui::Window::new(t(K::Files))
+            .id(egui::Id::unique("files"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::RIGHT_BOTTOM, [-12.0, -12.0])
+            .show(ctx, |ui| {
+                ui.set_width(380.0);
+                egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                    ui.set_width(380.0);
+                    for f in &list {
+                        self.ui_file(ui, f, connected);
+                        ui.separator();
+                    }
+                });
+                if !self.error.is_empty() && session {
+                    ui.label(RichText::new(&self.error).color(Color32::from_rgb(248, 113, 113)));
+                }
+                ui.horizontal(|ui| {
+                    if ui.add_enabled(may_send, egui::Button::new(t(K::SendFile))).clicked() {
+                        self.pick_files();
+                    }
+                    if list.iter().any(|f| f.state.is_final()) && ui.button(t(K::ClearList)).clicked() {
+                        self.shared.files.clear();
+                    }
+                });
+            });
+        self.show_files = open;
+    }
+
+    fn ui_file(&self, ui: &mut egui::Ui, f: &files::View, connected: bool) {
+        use files::State::*;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(if f.incoming { "↓" } else { "↑" }).color(MUTED));
+            ui.add(egui::Label::new(RichText::new(&f.name).strong()).truncate());
+        });
+        let status = match &f.state {
+            Asking => t(K::FsAsking).to_string(),
+            Done => t(K::FsDone).to_string(),
+            Refused => t(K::FsRefused).to_string(),
+            Cancelled => t(K::FsCancelled).to_string(),
+            Failed(e) => tf(K::FsFailed, &[e]),
+            _ if !connected => t(K::FsPaused).to_string(),
+            Waiting => t(K::FsWaiting).to_string(),
+            Active | Checking => String::new(),
+        };
+        if matches!(f.state, Active | Checking) && f.size > 0 {
+            let part = f.done as f32 / f.size as f32;
+            ui.add(egui::ProgressBar::new(part).text(format!("{} / {}", size_text(f.done), size_text(f.size))));
+        }
+        ui.horizontal(|ui| {
+            if !status.is_empty() {
+                let color = match f.state {
+                    Done => GREEN,
+                    Failed(_) | Refused => Color32::from_rgb(248, 113, 113),
+                    _ => MUTED,
+                };
+                ui.label(RichText::new(format!("{status}  ({})", size_text(f.size))).color(color).size(12.0));
+            }
+            if f.state == Asking {
+                if ui.button(t(K::FileAccept)).clicked() {
+                    self.shared.files.answer(f.id, true);
+                }
+                if ui.button(t(K::AskDeny)).clicked() {
+                    self.shared.files.answer(f.id, false);
+                }
+            } else if !f.state.is_final() {
+                if ui.button(t(K::Cancel)).clicked() {
+                    self.shared.files.cancel(f.id);
+                }
+            } else if f.state == Done && f.incoming && ui.button(t(K::OpenFolder)).clicked() {
+                open_folder(&f.path);
+            }
+        });
+    }
+
+    fn pick_files(&mut self) {
+        // On macOS, dialogs only work on the main thread
+        if cfg!(target_os = "macos") {
+            let paths = rfd::FileDialog::new().pick_files().unwrap_or_default();
+            return self.send_files(paths);
+        }
+        let shared = self.shared.clone();
+        std::thread::spawn(move || {
+            for p in rfd::FileDialog::new().pick_files().unwrap_or_default() {
+                if let Err(e) = shared.files.send(&p) {
+                    log::warn!("send file: {e}");
+                }
+            }
+            shared.ctx.request_repaint();
+        });
+    }
+
+    fn capture_input(&mut self, ctx: &egui::Context, rect: egui::Rect, layer: egui::LayerId) {
         let norm = |p: egui::Pos2| -> Option<(f32, f32)> {
             let x = (p.x - rect.left()) / rect.width();
             let y = (p.y - rect.top()) / rect.height();
             (0.0..=1.0).contains(&x).then_some(())?;
             (0.0..=1.0).contains(&y).then_some((x, y))
         };
-        let (events, mods, hover) = ctx.input(|i| (i.events.clone(), i.modifiers, i.pointer.hover_pos()));
+        let (events, mods, hover, focused) = ctx.input(|i| (i.events.clone(), i.modifiers, i.pointer.hover_pos(), i.focused));
+        // Menus and windows of our own lie above the picture
+        let on_picture = |p: egui::Pos2| ctx.layer_id_at(p).is_none_or(|l| l == layer);
+        let hover = hover.filter(|p| on_picture(*p));
 
         // Modifier keys: send press/release when their state changes
         let prev = self.last_mods;
@@ -535,11 +956,13 @@ impl App {
             }
         }
         self.last_mods = mods;
-        let combo = mods.ctrl || mods.alt || mods.mac_cmd;
+        self.system_keys(focused);
+        let combo = mods.ctrl || mods.alt || mods.mac_cmd || self.held.contains("Meta");
 
         if let Some((x, y)) = hover.and_then(norm) {
             if self.last_pointer != Some((x, y)) {
                 self.last_pointer = Some((x, y));
+                self.pointer_moved = std::time::Instant::now();
                 self.send_input(Input::Move { x, y });
             }
         }
@@ -547,7 +970,8 @@ impl App {
         for ev in events {
             match ev {
                 egui::Event::PointerButton { pos, button, pressed, .. } => {
-                    let Some((x, y)) = norm(pos) else { continue };
+                    // Releasing counts everywhere, so that no button stays pressed
+                    let Some((x, y)) = norm(pos).filter(|_| !pressed || on_picture(pos)) else { continue };
                     let b = match button {
                         egui::PointerButton::Primary => 0,
                         egui::PointerButton::Secondary => 1,
@@ -556,7 +980,7 @@ impl App {
                     };
                     self.send_input(Input::Button { b, down: pressed, x, y });
                 }
-                egui::Event::MouseWheel { delta, unit, .. } => {
+                egui::Event::MouseWheel { delta, unit, .. } if hover.is_some() => {
                     let k = match unit {
                         egui::MouseWheelUnit::Point => 1.0,
                         egui::MouseWheelUnit::Line => 50.0,
@@ -587,16 +1011,36 @@ impl App {
                     let _ = self.cmd.send(UiCmd::Paste);
                 }
                 egui::Event::Key { key, pressed, .. } => {
-                    let name = key.name();
-                    let printable = name.chars().count() == 1 || key == Key::Space;
+                    let Some(k) = keys::name(key) else { continue };
+                    let printable = k.len() == 1 || key == Key::Space;
                     // Regular characters were already sent via Event::Text; only send keys with Ctrl/Alt/Cmd
                     if printable && !combo {
                         continue;
                     }
-                    let k = if name.chars().count() == 1 { name.to_lowercase() } else { name.to_string() };
                     self.send_input(Input::Key { k, down: pressed });
                 }
                 _ => {}
+            }
+        }
+    }
+
+    /// Keys caught by the hook (see keys.rs)
+    fn system_keys(&mut self, focused: bool) {
+        let control = self.shared.access.lock().unwrap().as_ref().is_none_or(|a| a.control);
+        if keys::TOGGLE.swap(false, Ordering::Relaxed) {
+            self.system_keys = !self.system_keys;
+            config::save_flag("system_keys", self.system_keys);
+        }
+        keys::ACTIVE.store(self.system_keys && control && focused, Ordering::Relaxed);
+        for (k, down) in keys::take().into_iter().filter(|(k, _)| !k.is_empty()) {
+            let known = if down { !self.held.insert(k) } else { !self.held.remove(k) };
+            if down || !known {
+                self.send_input(Input::Key { k: k.into(), down });
+            }
+        }
+        if !focused {
+            for k in std::mem::take(&mut self.held) {
+                self.send_input(Input::Key { k: k.into(), down: false });
             }
         }
     }
@@ -647,6 +1091,49 @@ impl App {
         self.send_input(Input::Key { k: k.into(), down: false });
     }
 
+    /// "Someone wants to connect": allow control, only viewing, or nothing.
+    fn ui_ask(&mut self, ctx: &egui::Context) {
+        let Some(a) = &mut self.ask else { return };
+        let mut answer = None;
+        egui::Modal::new(egui::Id::unique("ask")).show(ctx, |ui| {
+            ui.set_width(440.0);
+            ui.add_space(4.0);
+            ui.label(RichText::new(tf(K::AskTitle, &[&format_id(&a.peer)])).size(19.0).strong());
+            ui.add_space(4.0);
+            ui.label(RichText::new(t(K::AskWarning)).color(Color32::from_rgb(251, 191, 36)));
+            ui.add_space(10.0);
+            ui.checkbox(&mut a.files, t(K::AllowFiles));
+            ui.add_space(6.0);
+            // Not clickable at first, so that a click meant for something else cannot let anyone in
+            let ready = a.since.elapsed().as_millis() > 700;
+            ui.horizontal(|ui| {
+                let white = |k| RichText::new(t(k)).color(Color32::WHITE).strong();
+                if ui.add_enabled(ready, egui::Button::new(white(K::AskControl)).fill(BLUE)).clicked() {
+                    answer = Some((true, true));
+                }
+                if ui.add_enabled(ready, egui::Button::new(t(K::AskView))).clicked() {
+                    answer = Some((true, false));
+                }
+                if ui.add_enabled(ready, egui::Button::new(white(K::AskDeny)).fill(RED)).clicked() {
+                    answer = Some((false, false));
+                }
+                let left = a.timeout.saturating_sub(a.since.elapsed()).as_secs();
+                ui.label(RichText::new(format!("{left}s")).color(MUTED));
+            });
+        });
+        ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        // Testing: UNIVIEW_ANSWER=control|view|deny answers by itself. Not in released builds.
+        #[cfg(debug_assertions)]
+        if let Ok(v) = std::env::var("UNIVIEW_ANSWER") {
+            answer = Some((v != "deny", v == "control"));
+        }
+        if let Some((allow, control)) = answer {
+            self.granted = allow.then_some((control, a.files));
+            let _ = self.cmd.send(UiCmd::Answer { ask: a.ask, allow });
+            self.ask = None;
+        }
+    }
+
     fn ui_host_banner(&mut self, root: &mut egui::Ui) {
         let Some(peer) = self.hosting.clone() else { return };
         egui::Panel::top("host").frame(egui::Frame::new().fill(Color32::from_rgb(127, 29, 29)).inner_margin(6.0)).show(root, |ui| {
@@ -655,8 +1142,29 @@ impl App {
                 if ui.add(egui::Button::new(RichText::new(t(K::Disconnect)).color(Color32::WHITE)).fill(RED)).clicked() {
                     let _ = self.cmd.send(UiCmd::Disconnect);
                 }
+                self.files_button(ui);
             });
         });
+    }
+}
+
+fn size_text(bytes: u64) -> String {
+    let mut v = bytes as f64;
+    let mut units = ["B", "KB", "MB", "GB", "TB"].into_iter();
+    let mut unit = units.next().unwrap();
+    while v >= 1000.0 {
+        let Some(u) = units.next() else { break };
+        (v, unit) = (v / 1024.0, u);
+    }
+    if unit == "B" || v >= 100.0 { format!("{v:.0} {unit}") } else { format!("{v:.1} {unit}") }
+}
+
+/// Show a received file in the file manager (never opens the file itself).
+fn open_folder(file: &std::path::Path) {
+    let Some(dir) = file.parent() else { return };
+    let program = if cfg!(windows) { "explorer" } else if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+    if let Err(e) = std::process::Command::new(program).arg(dir).spawn() {
+        log::warn!("{program}: {e}");
     }
 }
 
@@ -674,12 +1182,27 @@ fn card(ui: &mut egui::Ui, width: f32, add: impl FnOnce(&mut egui::Ui)) {
 }
 
 impl eframe::App for App {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    /// Unlike `ui`, this also runs while the window is minimized or hidden. Someone asking to connect must
+    /// be able to bring the window back.
+    fn logic(&mut self, _ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.handle_events();
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.ui_ask(&ui.ctx().clone());
         self.ui_host_banner(ui);
         match self.mode {
             Mode::Home => self.ui_home(ui),
             Mode::Viewer { .. } => self.ui_viewer(ui),
+        }
+        self.ui_files(&ui.ctx().clone());
+    }
+
+    /// Hang up properly; otherwise the other computer would wait for us to come back.
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if self.hosting.is_some() || matches!(self.mode, Mode::Viewer { .. }) {
+            let _ = self.cmd.send(UiCmd::Disconnect);
+            std::thread::sleep(std::time::Duration::from_millis(500));
         }
     }
 }

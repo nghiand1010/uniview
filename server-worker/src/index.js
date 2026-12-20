@@ -33,6 +33,11 @@ async function sha256Hex(s) {
   return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+// Protocol version of the sender, so that each side knows what the other understands. 0 = before 0.4
+function version(msg) {
+  return Number.isSafeInteger(msg.v) && msg.v >= 0 ? msg.v : 0;
+}
+
 // Versions before 0.3.0 send no code, only a Vietnamese reason
 function isBadPassword(code, reason) {
   if (code !== undefined) return code === "bad_password";
@@ -146,15 +151,16 @@ export class Hub extends DurableObject {
     this.sql.exec("DELETE FROM pending WHERE at <= ?", now - PENDING_TTL);
     this.sql.exec("DELETE FROM rates WHERE start <= ?", now - RATE_WINDOW);
   }
-  // Unpair and send "bye" to the peer
-  unpair(ws) {
+  // Unpair and send "bye" to the peer. `lost` = this machine did not hang up, only its connection to the
+  // server broke: the peers may still be connected to each other and should not end the session.
+  unpair(ws, lost = false) {
     const me = this.att(ws);
     if (!me.partner) return;
     this.setAtt(ws, { partner: null });
     const p = this.find(me.partner);
     if (p && this.att(p).partner === me.id) {
       this.setAtt(p, { partner: null });
-      this.send(p, { type: "bye", from: me.id });
+      this.send(p, { type: "bye", from: me.id, ...(lost && { lost }) });
     }
   }
 
@@ -187,7 +193,7 @@ export class Hub extends DurableObject {
       const old = this.find(id);
       if (old) {
         // Right key, but an older connection still holds the ID: replace it
-        this.unpair(old);
+        this.unpair(old, true);
         this.setAtt(old, { id: null, replaced: true });
         this.send(old, { type: "error", code: "replaced" });
         try {
@@ -223,7 +229,7 @@ export class Hub extends DurableObject {
           "INSERT INTO pending (from_id, from_conn, to_id, to_conn, ip, at, live) VALUES (?, ?, ?, ?, ?, ?, 1)",
           me.id, me.conn, to, this.att(target).conn, me.ip, Date.now(),
         );
-        this.send(target, { type: "connect-request", from: me.id, password: String(msg.password ?? "").slice(0, 64) });
+        this.send(target, { type: "connect-request", from: me.id, password: String(msg.password ?? "").slice(0, 64), v: version(msg) });
         break;
       }
       // Controlled machine replies; only valid as the answer to a "connect" we forwarded to it
@@ -242,14 +248,17 @@ export class Hub extends DurableObject {
         if (!ok && isBadPassword(code, msg.reason)) this.hit("bad_password", req.ip);
         if (!req.live || !target || this.att(target).conn !== req.from_conn) return;
         if (ok) {
-          this.unpair(ws);
-          this.unpair(target);
+          // Already paired with each other: they are re-establishing their session, nobody hung up
+          if (me.partner !== to) {
+            this.unpair(ws);
+            this.unpair(target);
+          }
           // Neither side is waiting for another answer any more
           this.sql.exec("UPDATE pending SET live = 0 WHERE from_conn IN (?, ?) AND live = 1", me.conn, req.from_conn);
           this.setAtt(ws, { partner: to });
           this.setAtt(target, { partner: me.id });
         }
-        const reply = { type: "connect-response", from: me.id, ok };
+        const reply = { type: "connect-response", from: me.id, ok, v: version(msg) };
         if (code !== undefined) reply.code = code;
         if (msg.reason !== undefined) reply.reason = msg.reason;
         this.send(target, reply);
@@ -267,11 +276,11 @@ export class Hub extends DurableObject {
 
   // A replaced connection no longer has an ID or a partner, so closing it does not affect the new one
   async webSocketClose(ws) {
-    this.unpair(ws);
+    this.unpair(ws, true);
     this.setAtt(ws, { id: null });
   }
   async webSocketError(ws) {
-    this.unpair(ws);
+    this.unpair(ws, true);
     this.setAtt(ws, { id: null });
   }
 }

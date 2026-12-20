@@ -120,6 +120,32 @@ const tests = {
     h.send({ type: "connect-response", to: v.id, ok: true });
     await v.nothing("connect-response", "expired request");
   },
+  "4. losing the server is not reported as hanging up": async () => {
+    const key = newKey();
+    const [v, h] = await Promise.all([Machine.register({ key }), Machine.register()]);
+    await pair(v, h);
+    const v2 = await Machine.register({ id: v.id, key }); // replaces the first connection
+    eq((await h.expect("bye")).lost, true, "bye after a lost connection");
+    await pair(v2, h);
+    v2.send({ type: "bye" });
+    eq((await h.expect("bye")).lost, undefined, "bye after hanging up");
+  },
+  "4. a pair can connect again without a bye": async () => {
+    const [v, h] = await Promise.all([Machine.register(), Machine.register()]);
+    await pair(v, h);
+    await pair(v, h);
+    await Promise.all([v.nothing("bye", "pairing again"), h.nothing("bye", "pairing again")]);
+    await paired(v, h, "after pairing again");
+  },
+  "4. protocol versions are relayed": async () => {
+    const [v, h] = await Promise.all([Machine.register(), Machine.register()]);
+    for (const n of [1, undefined]) {
+      v.send({ type: "connect", to: h.id, password: "pw", v: n });
+      eq((await h.expect("connect-request")).v, n ?? 0, "version of the caller");
+      h.send({ type: "connect-response", to: v.id, ok: true, v: n });
+      eq((await v.expect("connect-response")).v, n ?? 0, "version of the host");
+    }
+  },
   "2. an owned ID needs its key": async () => {
     const key = newKey();
     const a = await Machine.register({ key });
