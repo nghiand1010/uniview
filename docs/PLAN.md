@@ -5,50 +5,171 @@ và không cần tài khoản.
 
 ## Tóm tắt
 
-Thứ tự đề xuất:
+Uniview hiện tốt ở ba điểm: miễn phí hoàn toàn, không cần cài đặt hay tài khoản, và chạy được trên Windows, macOS, Linux.
+Điểm yếu lớn nhất là **độ tin cậy**, chứ chưa phải thiếu tính năng: nhiều mạng không kết nối được, và phiên đang chạy bị
+ngắt mỗi khi mất kết nối máy chủ trung gian.
 
-1. **Giai đoạn 1 – Kết nối được và an toàn:** TURN, hộp thoại Cho phép/Từ chối, xác thực không để lộ mật khẩu, notarize
-   bản macOS.
-2. **Giai đoạn 2 – Dùng được hằng ngày:** chọn màn hình, bảng phím đầy đủ, truyền tệp, chat, tự cập nhật.
-3. **Giai đoạn 3 – Mượt và không cần người ngồi máy:** video qua RTP, mã hóa bằng GPU, chạy như dịch vụ.
-4. **Giai đoạn 4 – Mở rộng nền tảng:** Wayland, Android, iOS.
+Hướng đi đề xuất: **dễ như UltraViewer, mở như RustDesk**, nhắm vào việc hỗ trợ nhanh cho người thân, khách hàng nhỏ. Không
+chạy theo phần quản trị doanh nghiệp của TeamViewer.
 
-Lý do: người dùng bỏ đi trước hết vì không kết nối được hoặc không tin tưởng, sau đó mới vì thiếu tính năng. Truy cập
-không cần người chỉ nên làm sau khi xác thực đã chắc, vì đó là tính năng nguy hiểm nhất nếu mật khẩu bị lộ.
+| Bản | Mục tiêu | Nội dung chính |
+|---|---|---|
+| 0.4 | Kết nối được, không rớt, nhanh và nét | Giữ phiên khi mất máy chủ, tự nối lại, hộp thoại Cho phép, đường truyền hình mới, GPU, chọn màn hình, bảng phím, truyền tệp, TURN, ký số |
+| 0.5 | An toàn và đủ dùng để hỗ trợ | Mật khẩu không qua máy chủ, duyệt tệp hai bên, chat, tự cập nhật |
+| 0.6 | Không cần người ngồi máy | Âm thanh, dịch vụ, sổ địa chỉ |
+| 0.7 trở đi | Thêm nền tảng | Wayland, Android, iOS |
 
 | Hạng mục | Giai đoạn | Ưu tiên | Độ lớn | Phụ thuộc |
 |---|---|---|---|---|
+| Giữ phiên khi mất máy chủ, tự nối lại | 1 | P0 | Vừa | |
 | TURN/relay | 1 | P0 | Vừa | |
 | Hộp thoại Cho phép/Từ chối | 1 | P0 | Nhỏ | |
-| Xác thực không để lộ mật khẩu | 1 | P0 | Vừa | |
+| Đổi mật khẩu sau mỗi phiên | 1 | P0 | Nhỏ | |
+| Ký số bản Windows | 1 | P0 | Nhỏ | Hồ sơ SignPath |
 | Notarize bản macOS | 1 | P1 | Nhỏ | Tài khoản Apple Developer |
-| Chọn màn hình | 2 | P0 | Vừa | |
-| Bảng phím đầy đủ | 2 | P0 | Vừa | |
-| Truyền tệp | 2 | P1 | Vừa | |
-| Chat | 2 | P2 | Nhỏ | |
-| Tự cập nhật | 2 | P1 | Vừa | Ký bản phát hành, notarize |
-| Video qua RTP, bitrate tự điều chỉnh | 3 | P0 | Lớn | |
-| Mã hóa bằng GPU | 3 | P1 | Lớn | Video qua RTP |
+| Xác thực không để lộ mật khẩu | 2 | P0 | Vừa | Phiên bản giao thức |
+| Chọn màn hình (đã làm, chuyển lên 0.4) | 1 | P0 | Vừa | |
+| Bảng phím đầy đủ (phần chính đã làm, chuyển lên 0.4) | 1 | P0 | Vừa | |
+| Truyền tệp (xong bước 1, chuyển lên 0.4) | 1 | P0 | Vừa | |
+| Chat | 2 | P1 | Nhỏ | |
+| Tự cập nhật | 2 | P1 | Vừa | Ký số, notarize |
+| Đường truyền hình mới (đã làm, chuyển lên 0.4) | 1 | P0 | Lớn | |
 | Chạy như dịch vụ | 3 | P0 | Lớn | Xác thực mới, tự cập nhật |
+| Mã hóa bằng GPU (Windows đã làm; còn macOS, Linux) | 1 | P1 | Lớn | Đường truyền hình mới |
+| Nhiều phiên, sổ địa chỉ, âm thanh | 3 | P1 | Vừa | |
 | Wayland | 4 | P1 | Lớn | |
-| Android | 4 | P1 | Lớn | Tách phần lõi, video qua RTP |
-| iOS | 4 | P2 | Lớn | Tách phần lõi, video qua RTP |
+| Android | 4 | P1 | Lớn | Tách phần lõi |
+| iOS | 4 | P2 | Lớn | Tách phần lõi |
 
-P0 là việc phải có để kết thúc giai đoạn; P1 nên có; P2 có thể lùi.
+P0 là việc phải có để kết thúc giai đoạn; P1 nên có; P2 có thể lùi. Truy cập không cần người chỉ làm sau khi xác thực đã
+chắc, vì đó là tính năng nguy hiểm nhất nếu mật khẩu bị lộ.
 
-## Hiện trạng
+## So sánh
 
-- Hai máy kết nối trực tiếp qua WebRTC và chỉ dùng STUN. Mạng chặn UDP hoặc NAT đối xứng ở cả hai phía sẽ báo lỗi.
-- Video H.264 mã hóa bằng CPU (openh264), cố định 25 hình/giây, 3 Mbps, rộng tối đa 1920, gửi qua DataChannel tin cậy
-  và có thứ tự. Mất một gói thì mọi khung hình sau phải chờ.
-- Chỉ chụp màn hình chính.
-- Phím được gửi theo tên phím hoặc ký tự. Bàn phím số, phím Windows và các phím khóa chưa được truyền đầy đủ.
-- Đúng mật khẩu là vào thẳng, người ngồi máy không được hỏi.
-- Mật khẩu đi qua máy chủ trung gian ở dạng đọc được. Máy chủ cũng chuyển SDP, nên một máy chủ bị chiếm có thể vừa biết
-  mật khẩu vừa chen vào giữa phiên.
-- Máy chủ đã chặn phản hồi kết nối giả, gắn ID với khóa bí mật của từng máy và giới hạn tần suất theo IP.
+Thông tin tra ngày 20/12/2026, ưu tiên trang chính thức của từng hãng; phần chưa đối chiếu được ghi ngay dưới bảng. Dấu "?" là chưa kiểm chứng được.
 
-## Giai đoạn 1 – Kết nối được và an toàn
+| | Uniview 0.3.4 | UltraViewer | RustDesk 1.5.5 | TeamViewer |
+|---|---|---|---|---|
+| Giá | Miễn phí | Miễn phí có quảng cáo; trả phí 3,99–7,99 USD/tháng | Miễn phí; máy chủ Pro từ 11,88 USD/tháng | Miễn phí cho cá nhân, phi thương mại; còn lại trả phí |
+| Mã nguồn | Mở, MIT | Đóng | Mở, AGPL-3.0 | Đóng |
+| Tự dựng máy chủ | Có | ? | Có | ? |
+| Windows / macOS / Linux | Có / Có / Có (X11) | Trang tải chỉ có Windows | Có / Có / Có | Có / Có / Có |
+| Android / iOS | Không | Không thấy | Có / Có | Có / Có |
+| Mạng không nối thẳng được | **Không kết nối được** | Có | Có, qua relay | Có |
+| Truyền tệp | Chỉ qua clipboard: văn bản và ảnh | Có; tệp lớn 2–8 GB cần trả phí | Có | Có |
+| Chat | Không | Có, là điểm mạnh | Có | Có |
+| Nhiều màn hình | Không | ? | Có | Có |
+| Truy cập không cần người | Không | Có | Có | Có |
+| Âm thanh | Không | Trả phí | Có | Có |
+| Sổ địa chỉ | Không | Trả phí | Có | Có |
+| Ghi hình phiên | Không | Trả phí | Có | Có |
+| In từ xa | Không | Không, theo chính hãng | Có, cần Windows 10 trở lên | Có |
+| Wayland | Không | – | Thử nghiệm | ? |
+| Mã hóa hình bằng GPU | Windows, từ 0.4 | ? | Có | ? |
+| Máy chủ của hãng không đọc được phiên | Chưa chắc chắn, xem hạn chế 5 | ? | ? | Hãng công bố mã hóa đầu cuối |
+
+Chưa đối chiếu với tài liệu của hãng, chỉ dựa vào hiểu biết chung hoặc trang bên thứ ba: khả năng đi qua mạng khó của cả ba phần
+mềm; truy cập không cần người của UltraViewer; chat, âm thanh, ghi hình, sổ địa chỉ và nhiều màn hình của RustDesk; âm thanh, ghi
+hình và sổ địa chỉ của TeamViewer. Nên cài thử cả ba trước khi dùng bảng này để quảng bá.
+
+### Rút ra cho Uniview
+
+- **Học UltraViewer:** tệp tải rất nhỏ (3,5 MB), mở lên là dùng được, chat nằm ngay cạnh phiên, hỗ trợ nhiều khách cùng lúc.
+  Đây là đối thủ gần nhất với người dùng Việt Nam. Uniview có lợi thế là chạy trên macOS, Linux và không quảng cáo.
+- **Học RustDesk:** relay tự dựng, dịch vụ chạy nền, nhiều định dạng phát hành. Đây là đối thủ gần nhất về triết lý. Lưu ý giấy
+  phép: RustDesk dùng AGPL-3.0, nên **không được chép mã của họ** vào Uniview đang dùng MIT; chỉ tham khảo cách làm.
+- **Học TeamViewer:** kết nối được ở mọi mạng và quy trình cấp quyền rõ ràng. Người dùng cá nhân thường phàn nàn vì bị nghi dùng
+  thương mại rồi bị giới hạn; Uniview nên cam kết không bao giờ làm vậy.
+- **Không nên đuổi theo:** quản lý hàng loạt thiết bị, SSO, tích hợp phiếu hỗ trợ, trợ lý AI.
+
+## Hạn chế hiện tại
+
+Xếp theo mức ảnh hưởng, đã đối chiếu với mã nguồn bản 0.3.4. Mục 2, 3, 4, 7, 8 và 9 đã được xử lý trong mã nguồn
+của 0.4 (mục 9 khi máy bị điều khiển chạy Windows).
+
+**Nghiêm trọng**
+
+1. **Không có relay.** Chỉ dùng STUN, nên mạng chặn UDP hoặc NAT đối xứng hai phía là không kết nối được.
+2. **Phiên chết theo máy chủ trung gian.** Dữ liệu đi thẳng giữa hai máy, nhưng khi mất kết nối máy chủ thì client tự kết thúc
+   luôn phiên. Mỗi lần deploy Worker hay mạng chớp một chút là người dùng bị văng.
+3. **Không tự nối lại.** Đổi Wi-Fi hay mất mạng vài giây là phải nhập lại từ đầu.
+4. **Không hỏi người ngồi máy.** Đúng mật khẩu là vào thẳng. Mật khẩu cũng không đổi sau phiên, nên người vừa hỗ trợ có thể quay
+   lại bất cứ lúc nào khi ứng dụng còn mở.
+5. **Mật khẩu đi qua máy chủ ở dạng đọc được.** Máy chủ còn chuyển cả SDP, nên máy chủ bị chiếm có thể vừa biết mật khẩu vừa chen
+   vào giữa phiên.
+6. **Bản Windows chưa ký số.** Đã kiểm tra tệp `.exe` của v0.3.3: không có chữ ký, dù README ghi là có. Windows sẽ cảnh báo khi
+   mở, rất bất lợi cho một phần mềm điều khiển từ xa. Bản macOS cũng chưa notarize.
+
+**Đáng kể**
+
+7. **Hình ảnh cố định:** 25 hình/giây, 3 Mbps, rộng tối đa 1920, mã hóa bằng CPU. Mạng yếu thì giật, mạng mạnh cũng không nét hơn.
+8. **Nghẽn khi mất gói:** video đi qua DataChannel tin cậy và có thứ tự, mất một gói thì mọi khung hình sau phải chờ.
+9. **Không thấy con trỏ của máy kia** trên Windows, nên không biết nó đang là hình bàn tay, chữ I hay đang quay chờ.
+10. **Chỉ xem được màn hình chính.**
+11. **Thiếu phím:** bàn phím số, phím Windows, Alt+Tab, Ctrl+Alt+Del chưa truyền đầy đủ.
+12. **Không truyền tệp, không chat, không âm thanh.**
+13. **Không điều khiển được cửa sổ quyền quản trị** trên Windows, kể cả hộp thoại UAC.
+14. **Đóng cửa sổ là mất kết nối:** không có biểu tượng ở khay hệ thống, không tự chạy cùng máy.
+15. **Mỗi lần chỉ một phiên,** không có danh sách máy đã kết nối.
+16. **Không tự cập nhật,** nên các bản vá bảo mật tới người dùng rất chậm.
+
+**Vận hành**
+
+17. Linux chụp từng ảnh một thay vì liên tục, nên chậm hơn; chưa điều khiển được trên Wayland.
+18. Kiểm thử không chạy tự động khi đẩy mã.
+19. Mọi máy dùng chung một Durable Object; ID đã có chủ được giữ mãi.
+
+Đã xử lý ở 0.3.4: phản hồi kết nối giả, chiếm ID, và khóa máy người khác bằng mật khẩu sai.
+
+## Giai đoạn 1 – Kết nối được và không rớt (0.4)
+
+### Giữ phiên khi mất máy chủ, tự nối lại (P0) – đã làm
+
+- Phiên sống theo kết nối giữa hai máy, không theo máy chủ. Mất máy chủ thì phiên vẫn chạy, client nối lại máy chủ ở nền.
+- Máy chủ đánh dấu `lost` trong `bye` khi một bên chỉ mất kết nối máy chủ; client mới bỏ qua, client cũ kết thúc phiên như trước.
+- Khi đường truyền giữa hai máy đứt, máy xem nối lại bằng mã phiên tạm thời, không hỏi mật khẩu, thử trong 60 giây.
+- Đã thử với hai client thật trên cùng một máy: tắt máy chủ 15 giây thì phiên không gián đoạn; treo máy xem 14 giây thì
+  phiên tự nối lại.
+- **Còn phải thử:** đổi từ Wi-Fi sang mạng điện thoại trên hai máy thật, và macOS, Linux.
+
+### Đường truyền hình mới (P0) – đã làm
+
+Ban đầu định làm ở 0.6, được đưa lên vì "nhanh và nét" là ưu tiên số một.
+
+- Màn hình được chia thành ô 32x32. Vùng đứng yên và thay đổi nhỏ (gõ chữ, di chuột) gửi đúng từng điểm ảnh, đủ màu. Cuộn trang
+  gửi bằng lệnh "chép từ chỗ kia". Chỉ chuyển động lớn mới dùng H.264, và vùng đó được thay bằng điểm ảnh gốc sau khi đứng yên
+  120 ms. Vùng kiểu ảnh chụp được phép sai tối đa 3/255, mắt không thấy được.
+- Giữ nguyên độ phân giải màn hình, tối đa 60 hình/giây. Hình động tự nhỏ lại khi mạng hoặc máy chậm. Người xem chọn
+  ưu tiên mượt hay nét, và bấm vào số fps để xem độ trễ, băng thông, gói mất.
+- Gói tin tự thiết kế, đi trong RTP nên vẫn được WebRTC mã hóa: có gói bù, gửi lại gói mất, tự ước lượng băng thông. Máy xem báo
+  về khi nó xử lý không kịp, để độ trễ không dồn lại.
+- Mã hóa bằng GPU qua Media Foundation trên Windows; lỗi thì tự chuyển về CPU. Con trỏ chuột của máy Windows được gửi riêng.
+- Máy dùng bản cũ vẫn dùng đường truyền cũ, đã thử hai chiều với 0.3.4.
+
+Kết quả đo, màn hình 1920x1200, cả hai bên chạy trên cùng một laptop (Core Ultra 5 125U):
+
+| Tình huống | Kết quả |
+|---|---|
+| Bản cũ, trang toàn chữ 1080p | Nén mất nét (21,7 dB), tối đa 25 hình/giây |
+| Cuộn trang toàn chữ, không giới hạn mạng | 56–63 hình/giây, trễ 12–15 ms, 15–19 Mbps, gần như luôn đúng từng điểm ảnh |
+| Phim chiếm phần lớn màn hình, nén bằng GPU | 48–59 hình/giây, trễ 41–55 ms, 14–17 Mbps |
+| Cũng phim đó, nén bằng CPU | 39–52 hình/giây, trễ 53–94 ms, hình động tự giảm còn 1280x800 |
+| Phim, mạng 20 Mbps, ping 50 ms, mất 1% | 47–55 hình/giây, trễ 94–146 ms |
+| Cuộn, mạng 10 Mbps, ping 100 ms, mất 3% | 17–56 hình/giây, trễ 145–305 ms; ưu tiên nét: 13–47 hình/giây, trễ 151–327 ms |
+| Cuộn, mạng 3 Mbps, ping 80 ms, mất 1% | 37–55 hình/giây, trễ 126–185 ms |
+
+Nén bằng GPU giúp máy bị điều khiển tốn ít CPU hơn: 16 giây CPU so với 29 giây cho cùng một lượt thử, dù hình lớn hơn.
+Bốn lượt mạng (không giới hạn, 10, 3 và 20 Mbps) đều cho hình đứng yên ở hai bên giống nhau, sai tối đa 3/255.
+Độ trễ là từ lúc chụp tới lúc có hình ở máy xem, chưa tính thời gian hiển thị; bỏ 1–2 giây đầu khi
+ứng dụng còn đang dò tốc độ. Mạng yếu là giả lập.
+
+Còn lại:
+
+- Đo trên hai máy thật, qua Internet và Wi-Fi, và **so sánh trực tiếp với TeamViewer, UltraViewer, RustDesk** trước khi quảng bá
+  là nhanh hơn hay nét hơn.
+- macOS và Linux: chưa chạy thử đường truyền mới; vẫn mã hóa bằng CPU. Việc tiếp theo là VideoToolbox và VAAPI.
+- Giải mã ở máy xem vẫn bằng CPU (khoảng 15–18 ms mỗi hình khi xem phim), là chỗ chậm nhất hiện nay. Nên chuyển sang GPU.
+- Giữ khung hình trên GPU từ lúc chụp tới lúc mã hóa. H.265/AV1 xét sau, H.265 cần xem xét bằng sáng chế.
 
 ### TURN/relay (P0)
 
@@ -56,22 +177,41 @@ P0 là việc phải có để kết thúc giai đoạn; P1 nên có; P2 có th�
   DTLS giữa hai máy.
 - Máy chủ trung gian cấp tài khoản TURN tạm thời, hạn ngắn, chỉ cho cặp máy đã được chấp nhận. Không nhúng mật khẩu TURN
   vào ứng dụng.
-- Chuẩn bị hai lựa chọn: dịch vụ TURN của Cloudflare (hợp với Worker hiện có) và coturn cho người tự dựng máy chủ.
-- Cần có TURN qua TCP/TLS cổng 443, vì nhiều mạng công ty chỉ mở cổng này.
+- Chuẩn bị hai lựa chọn: dịch vụ TURN của Cloudflare (hợp với Worker hiện có; miễn phí 1.000 GB đầu mỗi
+  tháng, sau đó 0,05 USD/GB, tra ngày 20/12/2026) và coturn cho người tự dựng máy chủ.
+- **Giới hạn của thư viện:** webrtc-rs 0.12 chỉ nối tới máy chủ TURN qua UDP. Vì vậy bước này giải quyết được NAT đối xứng hai
+  phía, nhưng chưa giải quyết được mạng chặn hẳn UDP. Muốn qua TCP/TLS cổng 443 thì phải nâng cấp hoặc bổ sung thư viện,
+  hoặc tự viết relay qua WebSocket; tách thành việc riêng.
 - Giao diện hiện "Trực tiếp" hay "Qua máy chủ chuyển tiếp".
 - **Cần quyết định:** ai trả tiền băng thông. Ở 3 Mbps, một giờ dùng hết khoảng 1,35 GB mỗi chiều. Nên đặt trần dung lượng
   theo IP và theo phiên, đồng thời giảm bitrate khi đi qua relay.
-- **Xong khi:** hai máy ở hai mạng chặn UDP hoàn toàn vẫn kết nối được.
+- **Xong khi:** hai máy đều sau NAT đối xứng vẫn kết nối được.
 
-### Hộp thoại Cho phép/Từ chối (P0)
+### Hộp thoại Cho phép/Từ chối (P0) – đã làm
 
-- Sau khi đúng mật khẩu, máy được điều khiển hiện ID người kết nối và các nút **Cho phép**, **Chỉ xem**, **Từ chối**. Hết
-  30 giây thì tự từ chối.
-- Máy người hỗ trợ hiện "Đang chờ đối tác đồng ý". Thời gian chờ ở client hiện là 15 giây, phải tăng lên; máy chủ giữ yêu
-  cầu 60 giây nên đã đủ.
-- Thêm mã phản hồi `denied`. Máy chủ đã chuyển tiếp trường `code` nên không phải sửa.
-- Cho phép tắt hộp thoại với máy truy cập không cần người (giai đoạn 3).
-- **Xong khi:** không ai xem được màn hình trước khi người ngồi máy bấm đồng ý, trừ khi họ đã tự tắt hộp thoại.
+- Sau khi đúng mật khẩu, máy được điều khiển hiện ID người kết nối và các nút **Cho phép**, **Chỉ xem**, **Từ chối**. Không
+  trả lời trong 30 giây thì tự từ chối (12 giây với người kết nối dùng bản cũ, vì bản cũ chỉ chờ 15 giây).
+- Cửa sổ tự hiện lại nếu đang thu nhỏ. Tắt được hộp thoại trong ứng dụng.
+- Mật khẩu đổi sau mỗi phiên và sau khi từ chối, có tùy chọn giữ nguyên.
+
+### Ký số bản Windows (P0)
+
+- Quy trình SignPath đã có sẵn trong `native.yml` nhưng chỉ chạy khi đặt `SIGNPATH_API_TOKEN`. Cần nộp hồ sơ SignPath Foundation
+  rồi thêm khóa vào GitHub.
+- README đang ghi "Windows releases are signed", chưa đúng. Sửa câu này, nhưng kiểm tra yêu cầu của SignPath trước khi bỏ phần ghi công
+  họ.
+- Công bố mã băm SHA-256 của từng tệp trong mỗi bản phát hành.
+- **Xong khi:** `Get-AuthenticodeSignature` báo `Valid`, và quy trình phát hành tự dừng nếu tệp chưa ký.
+
+### Notarize bản macOS (P1)
+
+- Cần tài khoản Apple Developer (trả phí hằng năm) và chứng chỉ Developer ID.
+- Trong GitHub Actions: ký với hardened runtime thay cho chữ ký tạm hiện nay, gửi bằng `notarytool`, rồi `stapler staple`.
+- Chữ ký ổn định còn giúp macOS không hỏi lại quyền Screen Recording và Accessibility sau mỗi bản cập nhật.
+- Kèm theo: màn hình hướng dẫn cấp hai quyền này, có nút mở đúng mục trong System Settings.
+- **Xong khi:** tải file `.dmg` về mở được bằng cách bấm đúp, không có cảnh báo.
+
+## Giai đoạn 2 – An toàn và đủ dùng để hỗ trợ (0.5)
 
 ### Xác thực không để lộ mật khẩu (P0)
 
@@ -86,44 +226,42 @@ P0 là việc phải có để kết thúc giai đoạn; P1 nên có; P2 có th�
 - Nên nhờ một người ngoài rà soát trước khi phát hành.
 - **Xong khi:** có bài kiểm thử cho thấy máy chủ bị sửa đổi không đọc được mật khẩu và không chen được vào phiên.
 
-### Notarize bản macOS (P1)
+### Chọn màn hình (P0) – đã làm
 
-- Cần tài khoản Apple Developer (trả phí hằng năm) và chứng chỉ Developer ID.
-- Trong GitHub Actions: ký với hardened runtime thay cho chữ ký tạm hiện nay, gửi bằng `notarytool`, rồi `stapler staple`.
-- Chữ ký ổn định còn giúp macOS không hỏi lại quyền Screen Recording và Accessibility sau mỗi bản cập nhật.
-- Kèm theo: màn hình hướng dẫn cấp hai quyền này, có nút mở đúng mục trong System Settings.
-- **Xong khi:** tải file `.dmg` về mở được bằng cách bấm đúp, không có cảnh báo.
+- Máy được điều khiển gửi danh sách màn hình; từ hai màn hình trở lên thì thanh công cụ có ô chọn. Cắm, rút hoặc đổi độ phân
+  giải giữa phiên thì danh sách và hình tự cập nhật. Nối lại phiên thì vẫn xem màn hình đã chọn.
+- Chuột và con trỏ tính theo màn hình đang xem. Trên Windows, bài kiểm thử cho thấy mọi điểm ảnh đều trúng đích, kể cả màn
+  hình nằm bên trái hoặc phía trên màn hình chính.
+- **Còn phải thử:** máy thật có hai màn hình ở tỉ lệ 100% và 150% (máy phát triển chỉ có một màn hình, nên mới thử với màn
+  hình thứ hai giả lập), macOS, Linux.
+- Chế độ xem tất cả màn hình làm sau.
 
-## Giai đoạn 2 – Dùng được hằng ngày
+### Bảng phím đầy đủ (P0) – đã làm một phần
 
-### Chọn màn hình (P0)
-
-- Máy được điều khiển gửi danh sách màn hình (tên, kích thước, vị trí, màn hình chính). Người hỗ trợ chọn trên thanh công cụ.
-- Tọa độ chuột phải quy đổi theo màn hình đang xem, kể cả tọa độ âm và tỉ lệ phóng khác nhau giữa các màn hình.
-- Xử lý cắm, rút màn hình giữa phiên. Chế độ xem tất cả màn hình làm sau.
-- **Xong khi:** chuột trúng đích trên máy có hai màn hình với tỉ lệ 100% và 150%.
-
-### Bảng phím đầy đủ (P0)
-
-- Thêm cách gửi theo vị trí phím vật lý (scancode), giữ cách gửi văn bản hiện nay cho gõ tiếng Việt và Unicode.
-- Bổ sung bàn phím số, CapsLock/NumLock/ScrollLock, PrintScreen, Pause, Menu, F13–F24, phím phương tiện, phân biệt phím
-  trái và phải, AltGr.
-- Bắt phím hệ thống khi đang điều khiển (Alt+Tab, phím Windows) bằng hook bàn phím. Phải có phím tắt thoát rõ ràng.
-- Thêm menu gửi tổ hợp: Ctrl+Alt+Del, Win+L, Alt+F4, Ctrl+Shift+Esc. Ctrl+Alt+Del trên Windows cần dịch vụ ở giai đoạn 3.
-- Tùy chọn đổi Ctrl và Cmd khi hai máy khác hệ điều hành.
+- Đã có: phím Windows, Alt+Tab, Alt+F4, Alt+Esc, Ctrl+Esc, PrintScreen, Pause, Menu, ScrollLock, F13–F24. Trên Windows các phím
+  này được bắt bằng hook, chỉ khi cửa sổ Uniview ở phía trước. Ctrl+Alt+Shift+X bật hoặc tắt.
+- Menu "Phím" gửi Windows, Alt+Tab, Alt+F4, Ctrl+Shift+Esc, PrintScreen; thêm Ctrl+Alt+Del khi máy kia không chạy Windows.
+- Ctrl và Cmd tự đổi chỗ khi một bên là máy Mac.
+- Sửa lỗi cũ: các tổ hợp với dấu như Ctrl+-, Ctrl+=, Ctrl+/ trước đây không tới được máy kia.
+- Không gửi: CapsLock và NumLock (chữ và số gửi sang đã đúng sẵn), phím âm lượng và đa phương tiện (giữ cho máy đang ngồi).
+- **Còn lại:** gửi theo scancode cho trò chơi và máy ảo; phân biệt phím trái, phải và phím trên bàn phím số; AltGr khi hai máy
+  khác bố cục phím; Win+L; Ctrl+Alt+Del trên Windows (cần dịch vụ ở giai đoạn 3); bắt phím hệ thống trên macOS và Linux.
 - **Xong khi:** bảng kiểm thử phím đạt trên từng cặp Windows, macOS, Linux.
 
-### Truyền tệp (P1)
+### Truyền tệp (P0) – xong bước 1
 
-- Dùng DataChannel riêng để không làm nghẽn chuột và bàn phím.
-- Bước 1: kéo thả vào cửa sổ và nút "Gửi tệp", có tiến độ, hủy, gửi tiếp khi đứt và kiểm tra SHA-256. Bước 2: cửa sổ duyệt
-  tệp hai bên. Bước 3: sao chép, dán tệp qua clipboard.
-- Quyền truyền tệp tách khỏi quyền điều khiển và hiện trong hộp thoại Cho phép.
-- Bên nhận phải làm sạch tên tệp (chống `../`), không ghi đè và không tự mở tệp.
-- **Xong khi:** gửi tệp 2 GB, ngắt mạng giữa chừng rồi gửi tiếp được, nội dung khớp.
+- Gửi được cả hai chiều bằng kéo thả hoặc nút "Gửi tệp"; có tiến độ, hủy, gửi tiếp khi nối lại phiên và kiểm tra SHA-256.
+- Tệp vào thư mục Tải xuống. Tên tệp được làm sạch, không ghi đè, không tự mở, và trên Windows được đánh dấu là tệp từ Internet.
+- Quyền nhận tệp tách khỏi quyền điều khiển, có trong cài đặt và hộp thoại Cho phép. Phía người hỗ trợ được hỏi với từng tệp.
+- Dùng DataChannel riêng và tự nhường đường truyền cho hình. Đo trên một máy: khoảng 17 MB/giây khi mạng không giới hạn. Với
+  mạng giả lập 10 Mbps, hình giữ khoảng 45–55 hình/giây trong lúc gửi, tệp đi khoảng 5 Mbps.
+- Đã thử với ứng dụng thật trên một máy: tệp 2 GB, máy gửi bị treo 14 giây giữa chừng, gửi tiếp từ chỗ dừng và nội dung khớp.
+- **Còn lại:** gửi cả thư mục; gửi tiếp sau khi đóng ứng dụng; bước 2 là cửa sổ duyệt tệp hai bên; bước 3 là sao chép, dán tệp
+  qua clipboard. Chưa thử trên hai máy thật.
 
-### Chat (P2)
+### Chat (P1)
 
+- Làm theo UltraViewer: khung chat mở ngay cạnh phiên, có phím tắt bật tắt.
 - Dùng DataChannel riêng, có khung chat hai bên và thông báo khi cửa sổ thu nhỏ.
 - Không lưu nội dung sau phiên. Liên kết chỉ mở khi người dùng bấm.
 
@@ -136,26 +274,7 @@ P0 là việc phải có để kết thúc giai đoạn; P1 nên có; P2 có th�
 - Nên áp dụng chữ ký này cho cả `server.json`, vì tệp đó quyết định mọi ứng dụng kết nối tới đâu.
 - **Xong khi:** bản cũ tự lên bản mới trên Windows và macOS; gói bị sửa một byte thì bị từ chối.
 
-## Giai đoạn 3 – Mượt và không cần người ngồi máy
-
-### Video qua RTP, bitrate tự điều chỉnh (P0)
-
-- Chuyển từ DataChannel sang track video RTP, có NACK và PLI. Khi mất gói, bỏ khung cũ và đi tiếp, không chờ.
-- Đo băng thông bằng TWCC và thuật toán GCC. Cần kiểm tra trước xem bản `webrtc` đang dùng đã có phần ước lượng băng thông
-  hay phải tự viết.
-- Điều chỉnh theo thứ tự: bitrate, số hình/giây, độ phân giải. Cho chọn ưu tiên nét hay ưu tiên mượt, tối đa 60 hình/giây.
-- Không gửi khung hình khi màn hình không đổi. Gửi con trỏ chuột riêng để chuột phản hồi ngay.
-- Giữ đường DataChannel cũ trong vài phiên bản để nói chuyện với client cũ.
-- **Xong khi:** với mạng giả lập mất 3% gói và trễ 100 ms, hình không đứng quá nửa giây và độ trễ không tăng dần.
-
-### Mã hóa bằng GPU (P1)
-
-- Tách một giao diện chung cho bộ mã hóa và giải mã, openh264 là phương án dự phòng.
-- Windows: Media Foundation trước (phủ cả Intel, AMD, NVIDIA), NVENC/AMF/QSV sau nếu cần. macOS: VideoToolbox.
-  Linux: VAAPI.
-- Giữ khung hình trên GPU từ lúc chụp tới lúc mã hóa, vì phần sao chép qua CPU có thể lấy mất lợi ích.
-- Sau khi ổn định mới xét H.265 hoặc AV1. H.265 cần xem xét vấn đề bằng sáng chế.
-- **Xong khi:** 1080p60 dùng ít CPU hơn rõ rệt so với openh264 trên cùng máy, và lỗi GPU thì tự chuyển về CPU.
+## Giai đoạn 3 – Không cần người ngồi máy (0.6)
 
 ### Chạy như dịch vụ, truy cập không cần người (P0)
 
@@ -167,10 +286,18 @@ P0 là việc phải có để kết thúc giai đoạn; P1 nên có; P2 có th�
   khai, xác thực hai lớp tùy chọn và nhật ký kết nối.
 - Mặc định tắt, bật cần quyền quản trị. Luôn hiện biểu tượng và thông báo khi có người điều khiển, để không bị dùng làm
   phần mềm theo dõi lén.
-- Thêm sổ địa chỉ lưu trên máy và Wake-on-LAN (P2).
+- Wake-on-LAN (P2).
 - **Xong khi:** khởi động lại máy Windows, chưa ai đăng nhập, vẫn kết nối và đăng nhập được từ xa.
 
-## Giai đoạn 4 – Mở rộng nền tảng
+### Nhiều phiên, sổ địa chỉ, âm thanh (P1)
+
+- Nhiều phiên cùng lúc, mỗi phiên một thẻ. Phần lõi hiện chỉ giữ được một phiên nên phải sửa cấu trúc này trước.
+- Sổ địa chỉ và lịch sử kết nối lưu trên máy, không cần tài khoản. Không lưu mật khẩu tạm thời.
+- Biểu tượng ở khay hệ thống, đóng cửa sổ vẫn chạy nền nếu người dùng bật.
+- Truyền âm thanh máy tính bằng Opus qua WebRTC, mặc định tắt.
+- Ghi hình phiên (P2): bên bị ghi phải được báo.
+
+## Giai đoạn 4 – Mở rộng nền tảng (0.7 trở đi)
 
 ### Wayland (P1)
 
@@ -214,7 +341,19 @@ P0 là việc phải có để kết thúc giai đoạn; P1 nên có; P2 có th�
 
 ## Việc nên làm ngay
 
-1. Thêm phiên bản giao thức và danh sách khả năng hỗ trợ.
-2. Làm hộp thoại Cho phép/Từ chối: nhỏ, hiệu quả thấy ngay.
-3. Chọn nơi chạy TURN và mức trần chi phí, rồi nối vào client.
-4. Đăng ký tài khoản Apple Developer, vì khâu duyệt có thể mất thời gian.
+1. Giữ phiên khi mất máy chủ: lỗi gây khó chịu nhất và không phụ thuộc việc khác.
+2. Thêm phiên bản giao thức và danh sách khả năng hỗ trợ.
+3. Hộp thoại Cho phép/Từ chối và đổi mật khẩu sau phiên: nhỏ, hiệu quả thấy ngay.
+4. TURN của Cloudflare, kèm trần dung lượng để không phát sinh chi phí.
+5. Sửa phần nói về chữ ký trong README, nộp hồ sơ SignPath và đăng ký Apple Developer, vì các khâu duyệt có thể mất thời gian.
+
+## Nguồn
+
+- UltraViewer: [bảng giá](https://www.ultraviewer.net/en/pricing.html), [trang tải](https://www.ultraviewer.net/en/download.html),
+  [bài so sánh với TeamViewer của chính hãng](https://www.ultraviewer.net/en/200000149-ultraviewer-vs-teamviewer-a-detailed-comparison-of-features-pricing-and-ease-of-use.html)
+- RustDesk: [bảng giá](https://rustdesk.com/pricing), [kho mã](https://github.com/rustdesk/rustdesk),
+  [tài liệu Linux và Wayland](https://rustdesk.com/docs/en/client/linux/)
+- TeamViewer: [mô tả sản phẩm](https://www.teamviewer.com/en/legal/product-descriptions/teamviewer-core/),
+  [tính năng điều khiển từ xa](https://teamviewer.com/en-us/info/remote-control-software)
+- Cloudflare: [câu hỏi về TURN](https://developers.cloudflare.com/realtime/turn/faq/),
+  [tài khoản TURN tạm thời](https://developers.cloudflare.com/realtime/turn/generate-credentials/)

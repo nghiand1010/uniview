@@ -16,12 +16,17 @@ bytes = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 openh264 = "0.9"
+openh264-sys2 = "0.9"
+zstd = { version = "0.13", default-features = false }
 xcap = { version = "0.10", features = ["wgc"] }
 enigo = "0.6"
 ureq = "2"
 dirs = "6"
 rand = "0.8"
 anyhow = "1"
+sha2 = "0.10"
+rfd = "0.15"
+async-trait = "0.1"
 log = "0.4"
 env_logger = "0.11"
 sys-locale = "0.3"
@@ -29,7 +34,14 @@ arboard = { version = "3", features = ["image-data", "wayland-data-control"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_System_DataExchange"] }
+windows-sys = { version = "0.61", features = ["Win32_System_DataExchange", "Win32_Media", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Input", "Win32_Foundation"] }
+windows = { version = "0.62", features = [
+  "Win32_Media_MediaFoundation",
+  "Win32_System_Com",
+  "Win32_System_Com_StructuredStorage",
+  "Win32_System_Variant",
+  "Win32_System_Ole",
+] }
 
 [package.metadata.deb]
 maintainer = "nghiand1010 <10672343+nghiand1010@users.noreply.github.com>"

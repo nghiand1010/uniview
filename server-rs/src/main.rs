@@ -116,11 +116,16 @@ impl State {
         id
     }
 
-    /// Unpair and send "bye" to the peer
-    fn unpair(&mut self, id: &str) {
+    /// Unpair and send "bye" to the peer. `lost` = this machine did not hang up, only its connection to the
+    /// server broke: the peers may still be connected to each other and should not end the session.
+    fn unpair(&mut self, id: &str, lost: bool) {
         if let Some(partner) = self.pairs.remove(id) {
             self.pairs.remove(&partner);
-            self.send(&partner, json!({"type": "bye", "from": id}));
+            let mut bye = json!({"type": "bye", "from": id});
+            if lost {
+                bye["lost"] = true.into();
+            }
+            self.send(&partner, bye);
         }
     }
 
@@ -366,7 +371,7 @@ async fn handle(stream: TcpStream, peer: SocketAddr, state: Shared) -> anyhow_li
     if let Some(id) = &my_id {
         let mut st = state.lock().unwrap();
         if st.is_current(id, conn) {
-            st.unpair(id);
+            st.unpair(id, true);
             st.clients.remove(id);
         }
         log(format!("{id} closed (online {})", st.clients.len()));
@@ -396,7 +401,7 @@ fn on_message(state: &Shared, tx: &UnboundedSender<Message>, conn: u64, ip: &str
         let id = st.assign_id(wanted, key_hash);
         if st.clients.contains_key(&id) {
             // Right key, but an older connection still holds the ID: replace it
-            st.unpair(&id);
+            st.unpair(&id, true);
             if let Some(old) = st.clients.remove(&id) {
                 let _ = old.tx.send(text(json!({"type": "error", "code": "replaced"})));
                 let _ = old.tx.send(Message::Close(None));
@@ -444,7 +449,7 @@ fn on_message(state: &Shared, tx: &UnboundedSender<Message>, conn: u64, ip: &str
                 live: true,
             });
             let password: String = msg["password"].as_str().unwrap_or("").chars().take(64).collect();
-            st.send(&to, json!({"type": "connect-request", "from": me, "password": password}));
+            st.send(&to, json!({"type": "connect-request", "from": me, "password": password, "v": version(&msg)}));
         }
         // Controlled machine replies; only valid as the answer to a "connect" we forwarded to it
         "connect-response" => {
@@ -460,8 +465,11 @@ fn on_message(state: &Shared, tx: &UnboundedSender<Message>, conn: u64, ip: &str
                 return;
             }
             if ok {
-                st.unpair(&me);
-                st.unpair(&to);
+                // Already paired with each other: they are re-establishing their session, nobody hung up
+                if st.pairs.get(&me) != Some(&to) {
+                    st.unpair(&me, false);
+                    st.unpair(&to, false);
+                }
                 // Neither side is waiting for another answer any more
                 for p in st.pending.iter_mut().filter(|p| p.from_conn == conn || p.from_conn == req.from_conn) {
                     p.live = false;
@@ -469,7 +477,7 @@ fn on_message(state: &Shared, tx: &UnboundedSender<Message>, conn: u64, ip: &str
                 st.pairs.insert(me.clone(), to.clone());
                 st.pairs.insert(to.clone(), me.clone());
             }
-            let mut reply = json!({"type": "connect-response", "from": me, "ok": ok});
+            let mut reply = json!({"type": "connect-response", "from": me, "ok": ok, "v": version(&msg)});
             if let Some(c) = code {
                 reply["code"] = c.into();
             }
@@ -484,9 +492,14 @@ fn on_message(state: &Shared, tx: &UnboundedSender<Message>, conn: u64, ip: &str
                 st.send(&to, json!({"type": "signal", "from": me, "data": msg["data"]}));
             }
         }
-        "bye" => st.unpair(&me),
+        "bye" => st.unpair(&me, false),
         _ => {}
     }
+}
+
+/// Protocol version of the sender, so that each side knows what the other understands. 0 = before 0.4.
+fn version(msg: &Value) -> u64 {
+    msg["v"].as_u64().unwrap_or(0)
 }
 
 /// Versions before 0.3.0 send no code, only a Vietnamese reason.

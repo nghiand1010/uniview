@@ -64,6 +64,22 @@ fn write_private(path: &std::path::Path, value: &str) -> std::io::Result<()> {
     o.open(path)?.write_all(value.as_bytes())
 }
 
+/// Yes/no setting; `default` until the user changes it.
+pub fn load_flag(name: &str, default: bool) -> bool {
+    read(name).map_or(default, |v| v == "1")
+}
+
+pub fn save_flag(name: &str, on: bool) {
+    write(name, if on { "1" } else { "0" });
+}
+
+pub fn new_password() -> String {
+    use rand::Rng;
+    const CHARS: &[u8] = b"abcdefghjkmnpqrstuvwxyz23456789";
+    let mut rng = rand::thread_rng();
+    (0..6).map(|_| CHARS[rng.gen_range(0..CHARS.len())] as char).collect()
+}
+
 /// Server entered manually by the user (override); empty = automatic.
 pub fn load_server_override() -> String {
     std::env::var("UNIVIEW_SERVER").ok().or_else(|| read("server")).unwrap_or_default()
