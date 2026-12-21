@@ -177,6 +177,8 @@ relay at least 64 characters of both. `server-worker/test/evil-server.mjs` is a 
 - **macOS**: grant *Screen Recording* and *Accessibility* to Uniview in System Settings › Privacy & Security. The app is not notarized yet: open it the first time with right-click › Open.
 - **Windows**: windows running as Administrator can't be controlled unless Uniview also runs as Administrator.
 - **Linux**: to be controlled, log in with the **"Ubuntu on Xorg"** session (Wayland blocks input injection).
+- If Uniview has to stop, it says why. Its log is `uniview.log` in the settings folder: `%APPDATA%\Uniview` on Windows,
+  `~/Library/Application Support/Uniview` on macOS, `~/.config/Uniview` on Linux.
 
 ## Roadmap
 
