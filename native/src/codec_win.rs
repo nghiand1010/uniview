@@ -26,6 +26,22 @@ pub struct MfEncoder {
 // Used by one thread at a time, and hardware MFTs are free-threaded
 unsafe impl Send for MfEncoder {}
 
+/// Media Foundation is missing from some editions of Windows (N, KN, Server without the Media Foundation feature).
+/// The program loads it only when it is first used (see build.rs), so it must not be used then.
+pub fn available() -> bool {
+    use windows_sys::Win32::System::LibraryLoader::{LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
+    static FOUND: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *FOUND.get_or_init(|| {
+        let name: Vec<u16> = "mfplat.dll".encode_utf16().chain(Some(0)).collect();
+        // SAFETY: the name ends with a zero. The library stays loaded, for the encoder.
+        let found = unsafe { !LoadLibraryExW(name.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32).is_null() };
+        if !found {
+            log::warn!("Media Foundation is missing: encoding on the CPU");
+        }
+        found
+    })
+}
+
 fn pair(a: u32, b: u32) -> u64 {
     (a as u64) << 32 | b as u64
 }

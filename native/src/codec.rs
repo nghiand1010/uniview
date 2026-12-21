@@ -27,7 +27,7 @@ pub const MAX_SHORT: usize = 2160;
 
 pub fn open(s: Settings, gpu: bool) -> anyhow::Result<Box<dyn VideoEncoder>> {
     #[cfg(windows)]
-    if gpu && std::env::var_os("UNIVIEW_NO_GPU").is_none() {
+    if gpu && std::env::var_os("UNIVIEW_NO_GPU").is_none() && crate::codec_win::available() {
         match crate::codec_win::MfEncoder::new(s) {
             Ok(e) => return Ok(Box::new(e)),
             Err(e) => log::info!("no GPU encoder, using the CPU: {e:#}"),

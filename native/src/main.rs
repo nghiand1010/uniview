@@ -11,6 +11,7 @@ mod codec_win;
 mod config;
 mod convert;
 mod core;
+mod diag;
 mod files;
 mod i18n;
 mod inject;
@@ -39,7 +40,10 @@ const RED: Color32 = Color32::from_rgb(220, 38, 38);
 const GREEN: Color32 = Color32::from_rgb(34, 197, 94);
 
 fn main() -> eframe::Result<()> {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn,uniview=info")).init();
+    // Versions before 0.3 were Vietnamese-only: keep Vietnamese for people upgrading (they already have an ID)
+    let saved = config::load_lang().or_else(|| config::load_id().map(|_| "vi".to_string()));
+    i18n::set(i18n::detect(saved));
+    diag::init();
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -48,7 +52,12 @@ fn main() -> eframe::Result<()> {
             .with_min_inner_size([720.0, 480.0]),
         ..Default::default()
     };
-    eframe::run_native("Uniview", options, Box::new(|cc| Ok(Box::new(App::new(cc)))))
+    let result = eframe::run_native("Uniview", options, Box::new(|cc| Ok(Box::new(App::new(cc)))));
+    if let Err(e) = &result {
+        // Usually no OpenGL 2: a missing or very old graphics driver, or some virtual machines
+        diag::fail(&format!("{e}\n\n{}", t(K::NoGraphics)));
+    }
+    result
 }
 
 fn format_id(id: &str) -> String {
@@ -217,10 +226,12 @@ struct App {
 
 impl App {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        // Versions before 0.3 were Vietnamese-only: keep Vietnamese for people upgrading (they already have an ID)
-        let saved = config::load_lang().or_else(|| config::load_id().map(|_| "vi".to_string()));
-        let lang = i18n::detect(saved);
-        i18n::set(lang);
+        // Testing: what people see when the program fails. Not in released builds.
+        #[cfg(debug_assertions)]
+        if std::env::var_os("UNIVIEW_TEST_PANIC").is_some() {
+            panic!("test panic");
+        }
+        let lang = i18n::current();
         setup_fonts(&cc.egui_ctx, lang, false);
         let mut visuals = egui::Visuals::dark();
         visuals.panel_fill = BG;
@@ -1241,6 +1252,12 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        // Windows draws the title bar before it gets the dark theme, light with white text and buttons. Once the
+        // window is shown, the theme is set again, which also redraws the title bar.
+        #[cfg(windows)]
+        if ui.ctx().cumulative_frame_nr() == 2 {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::SetTheme(egui::SystemTheme::Dark));
+        }
         self.ui_ask(&ui.ctx().clone());
         self.ui_old_host(&ui.ctx().clone());
         self.ui_host_banner(ui);

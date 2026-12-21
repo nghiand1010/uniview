@@ -15,6 +15,11 @@ fn dir() -> Option<PathBuf> {
     Some(d)
 }
 
+/// A file in the settings folder.
+pub fn file(name: &str) -> Option<PathBuf> {
+    Some(dir()?.join(name))
+}
+
 fn read(name: &str) -> Option<String> {
     let s = std::fs::read_to_string(dir()?.join(name)).ok()?;
     let s = s.trim().to_string();
