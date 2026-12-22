@@ -19,6 +19,27 @@ From the [Releases](https://github.com/nghiand1010/uniview/releases/latest) page
 | macOS (Intel) | `Uniview-macos-x64.dmg` |
 | Ubuntu 24.04+ | `uniview_<version>_amd64.deb` (`sudo apt install ./uniview_*.deb`) or `uniview-linux-x64` |
 
+### Windows: "Windows protected your PC"
+
+Windows releases are not signed yet (see [Code signing policy](#code-signing-policy)), so the first time you open
+`Uniview-windows-x64.exe` Windows SmartScreen may show *Windows protected your PC* with *Unknown publisher*. This is
+because the file has no signature and few people have downloaded it yet, not because something was found in it.
+
+To open it anyway: click **More info**, check that the file name is `Uniview-windows-x64.exe`, then click **Run anyway**.
+Do this only for a file you downloaded yourself from the [Releases](https://github.com/nghiand1010/uniview/releases/latest)
+page, and check it first as below. Never run a copy that someone sent you to "fix" your computer.
+
+### Check the download
+
+Each release has a `SHA256SUMS` file with the SHA-256 hash of every file in it. Compare the hash of your file with the
+line for it:
+
+- Windows (PowerShell): `(Get-FileHash .\Uniview-windows-x64.exe).Hash`
+- macOS: `shasum -a 256 Uniview-macos-arm64.dmg`
+- Linux: `sha256sum -c SHA256SUMS --ignore-missing` (in the folder with the downloaded files)
+
+If the hashes differ, do not open the file. Hashes are compared without regard to letter case.
+
 The app finds its server by reading [server.json](server.json) from GitHub; if that fails it falls back to
 `wss://uniview.uniview-worker.workers.dev`.
 

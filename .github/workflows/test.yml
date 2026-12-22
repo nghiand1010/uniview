@@ -1,0 +1,102 @@
+# Runs the tests on every push to a branch, so problems show up before a release is tagged.
+# The release build (native.yml) still runs only for tags.
+name: Test
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+
+# A newer push to the same branch cancels the run that is still going
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    name: App (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: native
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native
+
+      - name: NASM (Windows)
+        if: runner.os == 'Windows'
+        uses: ilammy/setup-nasm@v1
+
+      - name: System libraries (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            nasm clang libclang-dev pkg-config \
+            libxcb1-dev libxcb-randr0-dev libxcb-shm0-dev libxrandr-dev libxdo-dev libxtst-dev \
+            libxkbcommon-dev libwayland-dev libegl1-mesa-dev libgl1-mesa-dev libgbm-dev \
+            libdbus-1-dev libpipewire-0.3-dev libspa-0.2-dev
+
+      - name: Tests
+        run: cargo test --locked
+
+  servers:
+    name: Signaling servers
+    runs-on: ubuntu-24.04
+    env:
+      WRANGLER_SEND_METRICS: 'false'
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: server-rs
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: server-worker/package-lock.json
+
+      - name: server-rs unit tests
+        working-directory: server-rs
+        run: cargo test --locked
+
+      - name: server-rs end-to-end
+        working-directory: server-rs
+        run: |
+          cargo build --locked
+          UNIVIEW_DATA="$RUNNER_TEMP/ids.json" PORT=8080 target/debug/uniview-server > "$RUNNER_TEMP/server-rs.log" 2>&1 &
+          for i in $(seq 60); do (echo > /dev/tcp/127.0.0.1/8080) 2>/dev/null && break; sleep 0.5; done
+          node ../server-worker/test/signaling.mjs ws://localhost:8080 || { cat "$RUNNER_TEMP/server-rs.log"; exit 1; }
+
+      - name: Worker dependencies
+        working-directory: server-worker
+        run: npm ci
+
+      - name: Worker end-to-end
+        working-directory: server-worker
+        run: |
+          npx wrangler dev --port 8787 --persist-to "$RUNNER_TEMP/worker" > "$RUNNER_TEMP/worker.log" 2>&1 &
+          for i in $(seq 120); do curl -fs http://127.0.0.1:8787 > /dev/null && break; sleep 0.5; done
+          node test/signaling.mjs ws://localhost:8787 || { cat "$RUNNER_TEMP/worker.log"; exit 1; }
+
+      - name: Worker relay (TURN) access
+        working-directory: server-worker
+        run: node test/turn.mjs
