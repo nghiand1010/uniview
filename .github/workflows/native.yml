@@ -154,6 +154,13 @@ jobs:
         with:
           path: out
           merge-multiple: true
+      # SHA-256 of every file, so users can check what they downloaded (see "Check the download" in README.md)
+      - name: Checksums
+        working-directory: out
+        run: |
+          sha256sum -- * > ../SHA256SUMS
+          mv ../SHA256SUMS .
+          cat SHA256SUMS
       - uses: softprops/action-gh-release@v2
         with:
           files: out/*
