@@ -213,6 +213,8 @@ struct App {
     system_keys: bool,
     /// Pressed keys that were caught by the hook
     held: std::collections::BTreeSet<&'static str>,
+    /// Mouse buttons pressed on the other computer
+    held_buttons: [bool; 3],
     show_files: bool,
     show_browser: bool,
     browser: Browser,
@@ -327,6 +329,7 @@ impl App {
             hook: None,
             system_keys: config::load_flag("system_keys", true),
             held: Default::default(),
+            held_buttons: [false; 3],
             show_files: false,
             show_browser: false,
             browser: Browser::default(),
@@ -468,6 +471,12 @@ impl App {
         self.last_mods = Modifiers::NONE;
         for k in std::mem::take(&mut self.held) {
             self.send_input(Input::Key { k: k.into(), down: false });
+        }
+        let (x, y) = self.last_pointer.unwrap_or_default();
+        for (b, held) in std::mem::take(&mut self.held_buttons).into_iter().enumerate() {
+            if held {
+                self.send_input(Input::Button { b: b as u8, down: false, x, y });
+            }
         }
     }
 
@@ -1259,14 +1268,20 @@ impl App {
             }
             match ev {
                 egui::Event::PointerButton { pos, button, pressed, .. } => {
-                    // Releasing counts everywhere, so that no button stays pressed
-                    let Some((x, y)) = norm(pos).filter(|_| !pressed || on_picture(pos)) else { continue };
                     let b = match button {
                         egui::PointerButton::Primary => 0,
                         egui::PointerButton::Secondary => 1,
                         egui::PointerButton::Middle => 2,
                         _ => continue,
                     };
+                    // Releasing counts everywhere, so that no button stays pressed, but only after pressing on the picture
+                    let at = if pressed {
+                        norm(pos).filter(|_| on_picture(pos))
+                    } else {
+                        self.held_buttons[b as usize].then(|| norm(rect.clamp(pos))).flatten()
+                    };
+                    let Some((x, y)) = at else { continue };
+                    self.held_buttons[b as usize] = pressed;
                     self.send_input(Input::Button { b, down: pressed, x, y });
                 }
                 egui::Event::MouseWheel { delta, unit, .. } if hover.is_some() => {
