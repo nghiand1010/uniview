@@ -40,7 +40,14 @@ pub enum Control {
     /// Viewer -> host: prefer sharp moving pictures (true) or fluent ones
     Quality { sharp: bool },
     /// Host -> viewer: what the viewer may do, and the host's operating system ("windows", "macos", "linux")
-    Access { control: bool, files: bool, os: String },
+    /// `browse`: use all folders (files.rs); None = the host's version cannot do that (before 0.5)
+    Access {
+        control: bool,
+        files: bool,
+        #[serde(default)]
+        browse: Option<bool>,
+        os: String,
+    },
     /// Host -> viewer: the monitors and which one is shown
     Screens { list: Vec<Screen>, current: u32 },
     /// Viewer -> host: show this monitor

@@ -10,6 +10,7 @@
 //!
 //! For machines that cannot reach each other directly, a TURN server such as coturn can relay (encrypted) data:
 //!       UNIVIEW_TURN=turn:turn.example.com:3478  UNIVIEW_TURN_SECRET=<static-auth-secret of coturn>
+//! Several addresses are separated by commas; "turns:host:443?transport=tcp" is for networks that block UDP.
 
 use base64::Engine;
 use futures_util::{SinkExt, StreamExt};

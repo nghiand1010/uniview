@@ -31,8 +31,8 @@ page, and check it first as below. Never run a copy that someone sent you to "fi
 
 ### Check the download
 
-Each release has a `SHA256SUMS` file with the SHA-256 hash of every file in it. Compare the hash of your file with the
-line for it:
+Each release since 0.4.2 has a `SHA256SUMS` file with the SHA-256 hash of every file in it. Compare the hash of your
+file with the line for it:
 
 - Windows (PowerShell): `(Get-FileHash .\Uniview-windows-x64.exe).Hash`
 - macOS: `shasum -a 256 Uniview-macos-arm64.dmg`
@@ -56,13 +56,16 @@ The interface is available in English, Vietnamese, Chinese (Simplified), Japanes
 - Fit-to-window and full screen
 - Mouse (left/right/middle, wheel) and keyboard control; view-only mode
 - File transfer in both directions by drag and drop or the *Send file* button: continues after an interruption, checked with SHA-256, never overwrites or opens anything
+- Two-pane file browser for getting files from the controlled computer and putting them into any folder there. Off until its user allows it; never overwrites, deletes or opens anything (both need 0.5 or later)
+- Chat beside the session (Ctrl+Alt+Shift+M): messages written while the connection is interrupted arrive once it is back, and the conversation is deleted when the session ends (both need 0.5 or later)
 - Choose which monitor to view
 - System keys such as the Windows key, Alt+Tab and Alt+F4 go to the remote computer (Windows viewers; Ctrl+Alt+Shift+X turns this off and on), plus a *Keys* menu
 - Two-way clipboard sync for text and images
 - Typing through the OS input method (e.g. Vietnamese with ibus-unikey / Unikey)
 - A session keeps running when the signaling server is unreachable, and resumes by itself for up to 60 seconds when the connection between the computers breaks (both need 0.4 or later)
-- Goes through a relay server when there is no direct way, and says so; uses at most about 8 Mbps then (both need 0.4 or later, and a signaling server with a relay)
+- Goes through a relay server when there is no direct way, also on networks that block UDP (0.5 or later), and says so; uses at most about 8 Mbps then (both need 0.4 or later, and a signaling server with a relay)
 - New password after each session (can be turned off)
+- Tells you when a new version is out, with a link to the download page; it installs nothing by itself
 - Automatic reconnect to the server, keeps the same ID between launches
 
 ## Project layout
@@ -80,11 +83,15 @@ Uniview/
 │       ├── codec.rs     H.264 encoders: openh264 (CPU); codec_win.rs: Media Foundation (GPU)
 │       ├── convert.rs   Color conversion and scaling
 │       ├── video.rs     Screen capture (xcap), and the video stream for versions before 0.4
+│       ├── tunnel.rs    TURN over TCP and TLS, where UDP is blocked
 │       ├── files.rs     File transfer
+│       ├── browse.rs    Folders for the two-pane file browser
+│       ├── chat.rs      Chat during a session
 │       ├── keys.rs      Keys sent to the other computer, including system keys
 │       ├── inject.rs    Mouse/keyboard injection (enigo)
 │       ├── clipboard.rs Clipboard sync (arboard)
 │       ├── i18n.rs      UI translations (11 languages)
+│       ├── update.rs    Looks for a newer release
 │       ├── proto.rs     Input protocol, frame chunking
 │       └── config.rs    ID storage, server discovery
 ├── server-worker/     Main signaling server: Cloudflare Workers (free, fixed address)
@@ -105,13 +112,18 @@ cd native; cargo build --release     # -> target/release/uniview(.exe)
 Linux also needs: `sudo apt install nasm clang libclang-dev pkg-config libxcb1-dev libxrandr-dev libxdo-dev libxtst-dev libxkbcommon-dev libwayland-dev libgl1-mesa-dev libegl1-mesa-dev libgbm-dev libdbus-1-dev libpipewire-0.3-dev libspa-0.2-dev`
 
 GitHub Actions ([native.yml](.github/workflows/native.yml)) builds all three platforms; push a `v*` tag to publish a release.
+The tag must match the version in `native/Cargo.toml` and `native/packaging/Info.plist`, and nothing is published unless all tests pass.
 
 Useful environment variables for testing:
 - `UNIVIEW_SERVER=ws://localhost:8080` – use a different server
 - `UNIVIEW_PASSWORD=...` – fixed password
 - `UNIVIEW_ANSWER=control|view|deny` – answer connection requests automatically (debug builds only)
 - `UNIVIEW_RELAY_ONLY=1` – connect only through a relay (debug builds only)
+- `UNIVIEW_NO_UDP=1` – as if the network blocked UDP: only a relay over TCP or TLS works (debug builds only)
+- `UNIVIEW_BROWSE=here|there` – open the file browser with these folders; `UNIVIEW_BROWSE_ALL=1` also transfers all files in them (debug builds only)
 - `UNIVIEW_FAKE_SCREEN=1` – pretend to have twice as many monitors; `UNIVIEW_NO_INJECT=1` – log input instead of performing it (debug builds only)
+- `UNIVIEW_TEST_VERSION=0.1.0` – pretend to be an old version, to see the update notice (debug builds only)
+- `UNIVIEW_CHAT=text` – send this chat message as soon as a session starts (debug builds only)
 - `RUST_LOG=info` – enable logging
 
 ## Signaling server
@@ -137,7 +149,8 @@ proxy or tunnel must run on the same machine (with Docker, use `--network host`)
 
 Some networks do not let two computers connect directly. For these, the signaling server can hand out access to a TURN
 server, for 4 hours at a time and only to two computers that have just accepted each other. Without this setup everything
-else works as before. The app talks to TURN over UDP only, so networks that block UDP altogether remain out of reach.
+else works as before. Where a network blocks UDP, the app (0.5 or later) reaches
+the TURN server over TLS or TCP instead, on ports such as 443. It does not use HTTP proxies.
 
 **Cloudflare** (with `server-worker`): 1,000 GB a month are free, then $0.05 per GB. Cloudflare has no spending limit for
 TURN, so the Worker measures the traffic and stops handing out access at 900 GB in 31 days (`TURN_LIMIT_GB` in
@@ -173,6 +186,10 @@ denied-peer-ip=192.168.0.0-192.168.255.255
 
 Then start the signaling server with `UNIVIEW_TURN=turn:turn.example.com:3478` and `UNIVIEW_TURN_SECRET=<the same text>`.
 
+For networks that block UDP, let coturn also listen with TLS, best on port 443, with a certificate from a public authority
+such as Let's Encrypt (`tls-listening-port=443`, `cert=...`, `pkey=...`), and name all addresses, separated by commas:
+`UNIVIEW_TURN=turn:turn.example.com:3478,turns:turn.example.com:443?transport=tcp,turn:turn.example.com:3478?transport=tcp`.
+
 ### Protocol
 
 WebSocket, JSON: `register {id, key}` → `registered {id}`; `connect {to, password}` → `connect-request`;
@@ -203,8 +220,8 @@ relay at least 64 characters of both. `server-worker/test/evil-server.mjs` is a 
 
 ## Roadmap
 
-- Relay over TCP/TLS for networks that block UDP
-- Two-pane file browser, chat, audio
+- Audio
+- Sending whole folders
 - All monitors at once
 - Unattended access (fixed password, start on boot)
 
@@ -234,7 +251,9 @@ to work:
   address, and connection requests (including the password typed by the person connecting if one of the two computers
   runs a version before 0.4). It stores, for each ID, a SHA-256 hash of the secret key that reserves the ID
   for its computer, and, for a short time, IP addresses for limiting the number of attempts.
-- Screen images, keyboard/mouse input, clipboard contents and files are exchanged **only** during a session that the user
+- At startup and once a day it asks GitHub for the number of the newest release. GitHub sees the IP address, as with any
+  download, but not the ID or the installed version.
+- Screen images, keyboard/mouse input, clipboard contents, chat messages and files are exchanged **only** during a session that the user
   accepted (by sharing their ID and password and, unless they turned the question off, allowing the connection), directly between the two computers. Public STUN servers
   (stun.l.google.com) are used to discover network addresses for this connection.
 - If the signaling server offers a relay (Cloudflare TURN for the server above), both computers contact it when a session

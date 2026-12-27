@@ -30,8 +30,8 @@ chạy theo phần quản trị doanh nghiệp của TeamViewer.
 | Xác thực không để lộ mật khẩu (đã làm, chuyển lên 0.4) | 1 | P0 | Vừa | |
 | Chọn màn hình (đã làm, chuyển lên 0.4) | 1 | P0 | Vừa | |
 | Bảng phím đầy đủ (phần chính đã làm, chuyển lên 0.4) | 1 | P0 | Vừa | |
-| Truyền tệp (xong bước 1, chuyển lên 0.4) | 1 | P0 | Vừa | |
-| Chat | 2 | P1 | Nhỏ | |
+| Truyền tệp (xong bước 1 và 2) | 1 | P0 | Vừa | |
+| Chat (đã làm) | 2 | P1 | Nhỏ | |
 | Tự cập nhật | 2 | P1 | Vừa | Ký số, notarize |
 | Đường truyền hình mới (đã làm, chuyển lên 0.4) | 1 | P0 | Lớn | |
 | Chạy như dịch vụ | 3 | P0 | Lớn | Xác thực mới, tự cập nhật |
@@ -55,7 +55,7 @@ Thông tin tra ngày 20/12/2026, ưu tiên trang chính thức của từng hãn
 | Tự dựng máy chủ | Có | ? | Có | ? |
 | Windows / macOS / Linux | Có / Có / Có (X11) | Trang tải chỉ có Windows | Có / Có / Có | Có / Có / Có |
 | Android / iOS | Không | Không thấy | Có / Có | Có / Có |
-| Mạng không nối thẳng được | Có từ 0.4 nếu máy chủ bật TURN; chưa qua được mạng chặn UDP | Có | Có, qua relay | Có |
+| Mạng không nối thẳng được | Có từ 0.4 nếu máy chủ bật TURN; mạng chặn UDP từ 0.5 | Có | Có, qua relay | Có |
 | Truyền tệp | Chỉ qua clipboard: văn bản và ảnh | Có; tệp lớn 2–8 GB cần trả phí | Có | Có |
 | Chat | Không | Có, là điểm mạnh | Có | Có |
 | Nhiều màn hình | Không | ? | Có | Có |
@@ -89,7 +89,7 @@ của 0.4 (mục 9 khi máy bị điều khiển chạy Windows).
 
 **Nghiêm trọng**
 
-1. **Chưa qua được mạng chặn UDP.** Relay (TURN) dành cho NAT đối xứng hai phía, nhưng cũng cần UDP.
+1. **Chưa qua được mạng chặn UDP** (đã xử lý, relay qua TCP/TLS). Vẫn chưa qua được mạng bắt buộc dùng proxy HTTP.
 2. **Phiên chết theo máy chủ trung gian.** Dữ liệu đi thẳng giữa hai máy, nhưng khi mất kết nối máy chủ thì client tự kết thúc
    luôn phiên. Mỗi lần deploy Worker hay mạng chớp một chút là người dùng bị văng.
 3. **Không tự nối lại.** Đổi Wi-Fi hay mất mạng vài giây là phải nhập lại từ đầu.
@@ -111,12 +111,12 @@ của 0.4 (mục 9 khi máy bị điều khiển chạy Windows).
 13. **Không điều khiển được cửa sổ quyền quản trị** trên Windows, kể cả hộp thoại UAC.
 14. **Đóng cửa sổ là mất kết nối:** không có biểu tượng ở khay hệ thống, không tự chạy cùng máy.
 15. **Mỗi lần chỉ một phiên,** không có danh sách máy đã kết nối.
-16. **Không tự cập nhật,** nên các bản vá bảo mật tới người dùng rất chậm.
+16. **Không tự cập nhật,** nên các bản vá bảo mật tới người dùng rất chậm. Từ 0.4.2 có báo khi ra bản mới, vẫn phải tự tải.
 
 **Vận hành**
 
 17. Linux chụp từng ảnh một thay vì liên tục, nên chậm hơn; chưa điều khiển được trên Wayland.
-18. Kiểm thử không chạy tự động khi đẩy mã.
+18. Kiểm thử không chạy tự động khi đẩy mã (đã xử lý; từ 0.4.2 chạy cả trên macOS và trước khi phát hành).
 19. Mọi máy dùng chung một Durable Object; ID đã có chủ được giữ mãi.
 
 Đã xử lý ở 0.3.4: phản hồi kết nối giả, chiếm ID, và khóa máy người khác bằng mật khẩu sai.
@@ -181,8 +181,10 @@ Còn lại:
   ngày gần nhất dùng hết 900 GB. Không đo được thì cũng không cấp. Phiên đang chạy vẫn tiếp tục, nên có thể vượt một ít.
 - Ưu tiên nối thẳng; khi qua TURN, giao diện báo rõ, và hình cùng tệp mỗi thứ bị giới hạn khoảng 8 Mbps.
 - **Chưa có:** trần dung lượng riêng cho từng IP. Một người cố ý phá có thể dùng hết phần miễn phí của cả tháng.
-- **Chưa giải quyết:** webrtc-rs 0.12 chỉ nối tới TURN qua UDP, nên mạng chặn hẳn UDP vẫn không kết nối được. Muốn qua
-  TCP/TLS cổng 443 thì phải bổ sung thư viện hoặc tự viết relay qua WebSocket; tách thành việc riêng.
+- **Mạng chặn UDP – đã làm (`native/src/tunnel.rs`):** webrtc-rs 0.12 chỉ nói UDP với TURN, nên ứng dụng mở một cổng UDP trên
+  chính máy mình rồi chuyển tiếp qua TLS hoặc TCP tới TURN, ưu tiên cổng 443. Chỉ dùng khi TURN không trả lời qua UDP. Đã thử
+  phiên thật với TURN thử nghiệm qua TCP khi một hoặc cả hai bên không dùng UDP, kể cả TURN sập giữa chừng, và kiểm tra TLS với
+  máy chủ Cloudflare thật. **Còn phải làm:** deploy Worker mới để máy chủ gửi địa chỉ TCP/TLS, rồi thử trên mạng chặn UDP thật.
 - Đã thử phiên thật qua TURN của Cloudflare trên một máy. **Còn phải thử:** hai máy thật đều sau NAT đối xứng.
 
 ### Hộp thoại Cho phép/Từ chối (P0) – đã làm
@@ -198,7 +200,7 @@ Còn lại:
   rồi thêm khóa vào GitHub.
 - README đang ghi "Windows releases are signed", chưa đúng. Sửa câu này, nhưng kiểm tra yêu cầu của SignPath trước khi bỏ phần ghi công
   họ.
-- Công bố mã băm SHA-256 của từng tệp trong mỗi bản phát hành.
+- Công bố mã băm SHA-256 của từng tệp trong mỗi bản phát hành: đã làm, có từ 0.4.2.
 - **Xong khi:** `Get-AuthenticodeSignature` báo `Valid`, và quy trình phát hành tự dừng nếu tệp chưa ký.
 
 ### Notarize bản macOS (P1)
@@ -252,7 +254,7 @@ Còn lại:
   khác bố cục phím; Win+L; Ctrl+Alt+Del trên Windows (cần dịch vụ ở giai đoạn 3); bắt phím hệ thống trên macOS và Linux.
 - **Xong khi:** bảng kiểm thử phím đạt trên từng cặp Windows, macOS, Linux.
 
-### Truyền tệp (P0) – xong bước 1
+### Truyền tệp (P0) – xong bước 1 và 2
 
 - Gửi được cả hai chiều bằng kéo thả hoặc nút "Gửi tệp"; có tiến độ, hủy, gửi tiếp khi nối lại phiên và kiểm tra SHA-256.
 - Tệp vào thư mục Tải xuống. Tên tệp được làm sạch, không ghi đè, không tự mở, và trên Windows được đánh dấu là tệp từ Internet.
@@ -260,14 +262,22 @@ Còn lại:
 - Dùng DataChannel riêng và tự nhường đường truyền cho hình. Đo trên một máy: khoảng 17 MB/giây khi mạng không giới hạn. Với
   mạng giả lập 10 Mbps, hình giữ khoảng 45–55 hình/giây trong lúc gửi, tệp đi khoảng 5 Mbps.
 - Đã thử với ứng dụng thật trên một máy: tệp 2 GB, máy gửi bị treo 14 giây giữa chừng, gửi tiếp từ chỗ dừng và nội dung khớp.
-- **Còn lại:** gửi cả thư mục; gửi tiếp sau khi đóng ứng dụng; bước 2 là cửa sổ duyệt tệp hai bên; bước 3 là sao chép, dán tệp
+- **Bước 2, cửa sổ duyệt tệp hai bên:** người hỗ trợ xem thư mục của cả hai máy, chọn nhiều tệp để gửi hoặc lấy về. Mặc định
+  tắt; người ngồi máy bật trong cài đặt hoặc hộp thoại Cho phép, và thấy mọi tệp đi, đến. Chỉ chiều này: máy được điều khiển
+  không xem được máy người hỗ trợ. Không có xóa, đổi tên hay ghi đè. Đường dẫn mạng (\\máy\...) bị từ chối, vì chỉ cần xem
+  là Windows đã gửi thông tin đăng nhập tới máy chủ đó. Mỗi thư mục hiện tối đa 5.000 mục.
+- **Còn lại:** gửi cả thư mục; gửi tiếp sau khi đóng ứng dụng; bước 3 là sao chép, dán tệp
   qua clipboard. Chưa thử trên hai máy thật.
 
-### Chat (P1)
+### Chat (P1) – đã làm
 
-- Làm theo UltraViewer: khung chat mở ngay cạnh phiên, có phím tắt bật tắt.
-- Dùng DataChannel riêng, có khung chat hai bên và thông báo khi cửa sổ thu nhỏ.
-- Không lưu nội dung sau phiên. Liên kết chỉ mở khi người dùng bấm.
+- Khung chat nằm ngay cạnh phiên ở cả hai máy, bật tắt bằng nút hoặc Ctrl+Alt+Shift+M. Có tin mới thì khung tự mở và cửa sổ
+  báo ở thanh tác vụ, nhưng không giành bàn phím.
+- Khi đang gõ chat, không phím nào được gửi sang máy kia; bấm vào hình hoặc Esc để điều khiển lại.
+- Dùng DataChannel riêng. Tin chưa được xác nhận sẽ gửi lại khi nối lại phiên, không mất và không lặp.
+- Không lưu nội dung sau phiên. Liên kết hiện đầy đủ địa chỉ và chỉ mở khi người dùng bấm.
+- Đã thử với hai ứng dụng thật trên một máy, kể cả treo máy xem 14 giây. **Còn phải thử:** hai máy thật, macOS, Linux, phím
+  tắt và bộ gõ tiếng Việt trong ô chat.
 
 ### Tự cập nhật (P1)
 
@@ -326,12 +336,13 @@ Còn lại:
 ## Việc nền làm xuyên suốt
 
 - **Kiểm thử tự động:** chạy `server-worker/test/signaling.mjs` với cả hai máy chủ và kiểm thử client trong GitHub Actions ở
-  mỗi lần đẩy mã. Hiện workflow chỉ chạy khi gắn thẻ phiên bản.
+  mỗi lần đẩy mã. Đã làm; bản phát hành cũng chỉ được đăng khi mọi kiểm thử đạt.
 - **Phiên bản giao thức và khả năng hỗ trợ:** hai bên báo tính năng mình có khi kết nối. Nên làm ngay đầu giai đoạn 1, vì hầu hết
   hạng mục sau đều cần để giữ tương thích với bản cũ.
 - **ID bỏ không:** ID đã có chủ hiện được giữ mãi. Cần lưu lần dùng cuối và thu hồi sau thời gian dài không dùng.
 - **Mở rộng Worker:** mọi máy đang dùng chung một Durable Object. Khi số máy tăng nhiều, cần chia theo ID.
-- **Chống lừa đảo:** cảnh báo "không cho người lạ điều khiển máy" trước khi chấp nhận, cùng kênh báo cáo ID lạm dụng.
+- **Chống lừa đảo:** cảnh báo "không cho người lạ điều khiển máy" trước khi chấp nhận (đã có trong hộp thoại Cho phép); còn thiếu
+  kênh báo cáo ID lạm dụng.
 
 ## Rủi ro chính
 
@@ -349,7 +360,7 @@ Còn lại:
 2. Thêm phiên bản giao thức và danh sách khả năng hỗ trợ.
 3. Hộp thoại Cho phép/Từ chối và đổi mật khẩu sau phiên: nhỏ, hiệu quả thấy ngay.
 4. Thử TURN với hai máy thật ở hai mạng khác nhau.
-5. Sửa phần nói về chữ ký trong README, nộp hồ sơ SignPath và đăng ký Apple Developer, vì các khâu duyệt có thể mất thời gian.
+5. Nộp hồ sơ SignPath và đăng ký Apple Developer, vì các khâu duyệt có thể mất thời gian.
 
 ## Nguồn
 

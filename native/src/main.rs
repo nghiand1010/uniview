@@ -4,6 +4,8 @@
 mod auth;
 #[cfg(test)]
 mod bench;
+mod browse;
+mod chat;
 mod clipboard;
 mod codec;
 #[cfg(windows)]
@@ -22,6 +24,8 @@ mod proto;
 mod screen;
 mod stream;
 mod transport;
+mod tunnel;
+mod update;
 mod video;
 
 use crate::core::{CoreEvent, Shared, UiCmd};
@@ -38,6 +42,7 @@ const MUTED: Color32 = Color32::from_rgb(139, 147, 163);
 const BLUE: Color32 = Color32::from_rgb(59, 130, 246);
 const RED: Color32 = Color32::from_rgb(220, 38, 38);
 const GREEN: Color32 = Color32::from_rgb(34, 197, 94);
+const YELLOW: Color32 = Color32::from_rgb(251, 191, 36);
 
 fn main() -> eframe::Result<()> {
     // Versions before 0.3 were Vietnamese-only: keep Vietnamese for people upgrading (they already have an ID)
@@ -168,6 +173,7 @@ struct AskDialog {
     /// The password did not pass through the server
     secure: bool,
     files: bool,
+    browse: bool,
     ask: u64,
     peer: String,
     since: std::time::Instant,
@@ -181,6 +187,8 @@ struct App {
     my_id: Option<String>,
     server_text: String,
     server_ok: bool,
+    /// A newer version to download, once one is found
+    update: Arc<Mutex<Option<String>>>,
     partner_id: String,
     partner_pass: String,
     connecting: bool,
@@ -190,10 +198,10 @@ struct App {
     ask: Option<AskDialog>,
     /// (ID, password): the other machine runs an old version, which would have to be sent the password itself
     old_host: Option<(String, String)>,
-    /// What the user allowed in the dialog for the session about to start: control (or only viewing), files
-    granted: Option<(bool, bool)>,
+    /// What the user allowed in the dialog for the session about to start: control (or only viewing), files, all folders
+    granted: Option<(bool, bool, bool)>,
     /// The same settings to go back to after a session with its own choice
-    allowed_before: Option<(bool, bool)>,
+    allowed_before: Option<(bool, bool, bool)>,
     connecting_since: std::time::Instant,
     pointer_moved: std::time::Instant,
     /// Prefer sharp over fluent video
@@ -205,7 +213,18 @@ struct App {
     system_keys: bool,
     /// Pressed keys that were caught by the hook
     held: std::collections::BTreeSet<&'static str>,
+    /// Mouse buttons pressed on the other computer
+    held_buttons: [bool; 3],
     show_files: bool,
+    show_browser: bool,
+    browser: Browser,
+    show_chat: bool,
+    /// Message being written
+    chat_text: String,
+    /// The keyboard was used for the chat in the last frame
+    chatting: bool,
+    /// Number of unread messages when last looked: more of them open the chat
+    chat_unread: usize,
     /// Number of files known when the list was last shown: new ones open it
     files_seen: usize,
     texture: Option<egui::TextureHandle>,
@@ -258,9 +277,14 @@ impl App {
             screens: Mutex::default(),
             screen: AtomicU32::new(0),
             allow_files: AtomicBool::new(config::load_flag("allow_files", true)),
+            allow_browse: AtomicBool::new(config::load_flag("allow_browse", false)),
             files: {
                 let ctx = cc.egui_ctx.clone();
                 files::Files::new(move || ctx.request_repaint())
+            },
+            chat: {
+                let ctx = cc.egui_ctx.clone();
+                chat::Chat::new(move || ctx.request_repaint())
             },
             relayed: Arc::default(),
             ctx: cc.egui_ctx.clone(),
@@ -286,6 +310,7 @@ impl App {
             my_id: config::load_id(),
             server_text: t(K::Starting).into(),
             server_ok: false,
+            update: update::watch(cc.egui_ctx.clone()),
             partner_id: String::new(),
             partner_pass: String::new(),
             connecting: false,
@@ -304,7 +329,14 @@ impl App {
             hook: None,
             system_keys: config::load_flag("system_keys", true),
             held: Default::default(),
+            held_buttons: [false; 3],
             show_files: false,
+            show_browser: false,
+            browser: Browser::default(),
+            show_chat: false,
+            chat_text: String::new(),
+            chatting: false,
+            chat_unread: 0,
             files_seen: 0,
             texture: None,
             video_size: Vec2::ZERO,
@@ -366,7 +398,7 @@ impl App {
                 }
                 CoreEvent::Ask { ask, peer, timeout, secure } => {
                     log::info!("{peer} asks to connect");
-                    self.ask = Some(AskDialog { secure, files: self.shared.allow_files.load(Ordering::Relaxed), ask, peer, since: std::time::Instant::now(), timeout });
+                    self.ask = Some(AskDialog { secure, files: self.shared.allow_files.load(Ordering::Relaxed), browse: self.shared.allow_browse.load(Ordering::Relaxed), ask, peer, since: std::time::Instant::now(), timeout });
                     let ctx = &self.shared.ctx;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
@@ -379,9 +411,10 @@ impl App {
                 }
                 CoreEvent::HostStarted(peer) => {
                     log::info!("hosting for {peer}");
-                    if let Some((control, files)) = self.granted.take() {
-                        let before = (&self.shared.allow_control, &self.shared.allow_files);
-                        self.allowed_before = Some((before.0.swap(control, Ordering::Relaxed), before.1.swap(files, Ordering::Relaxed)));
+                    if let Some((control, files, browse)) = self.granted.take() {
+                        let s = &self.shared;
+                        let set = |flag: &AtomicBool, on| flag.swap(on, Ordering::Relaxed);
+                        self.allowed_before = Some((set(&s.allow_control, control), set(&s.allow_files, files), set(&s.allow_browse, browse)));
                     }
                     self.error.clear();
                     self.hosting = Some(peer);
@@ -395,7 +428,11 @@ impl App {
                     }
                     self.mode = Mode::Home;
                     self.hosting = None;
-                    if let Some((control, files)) = self.allowed_before.take() {
+                    self.show_chat = false;
+                    self.chat_text.clear();
+                    self.show_browser = false;
+                    if let Some((control, files, browse)) = self.allowed_before.take() {
+                        self.shared.allow_browse.store(browse, Ordering::Relaxed);
                         self.shared.allow_control.store(control, Ordering::Relaxed);
                         self.shared.allow_files.store(files, Ordering::Relaxed);
                     }
@@ -435,6 +472,12 @@ impl App {
         for k in std::mem::take(&mut self.held) {
             self.send_input(Input::Key { k: k.into(), down: false });
         }
+        let (x, y) = self.last_pointer.unwrap_or_default();
+        for (b, held) in std::mem::take(&mut self.held_buttons).into_iter().enumerate() {
+            if held {
+                self.send_input(Input::Button { b: b as u8, down: false, x, y });
+            }
+        }
     }
 
     fn connect(&mut self) {
@@ -463,7 +506,17 @@ impl App {
             ui.horizontal(|ui| {
                 let (rect, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
                 ui.painter().circle_filled(rect.center(), 4.0, if self.server_ok { GREEN } else { Color32::from_rgb(245, 158, 11) });
-                ui.label(RichText::new(if self.server_ok { t(K::Ready) } else { self.server_text.as_str() }).color(MUTED).size(12.0));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(RichText::new(format!("v{}", update::current())).color(MUTED).size(12.0));
+                    if let Some(version) = &*self.update.lock().unwrap() {
+                        ui.hyperlink_to(RichText::new(tf(K::NewVersion, &[version])).color(YELLOW).size(13.0), update::DOWNLOAD_PAGE);
+                    }
+                    // Last, in the space that is left: messages about the server can be long
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        let text = if self.server_ok { t(K::Ready) } else { self.server_text.as_str() };
+                        ui.add(egui::Label::new(RichText::new(text).color(MUTED).size(12.0)).truncate());
+                    });
+                });
             });
         });
 
@@ -511,20 +564,22 @@ impl App {
                     }
                     for (flag, name, text) in [
                         (&self.shared.allow_files, "allow_files", K::AllowFiles),
+                        (&self.shared.allow_browse, "allow_browse", K::AllowBrowse),
                         (&self.shared.ask_first, "ask_first", K::AskSetting),
                         (&self.shared.rotate_password, "rotate_password", K::RotateSetting),
                     ] {
                         let mut on = flag.load(Ordering::Relaxed);
-                        if ui.checkbox(&mut on, t(text)).changed() {
+                        let possible = text != K::AllowBrowse || self.shared.allow_files.load(Ordering::Relaxed);
+                        if ui.add_enabled(possible, egui::Checkbox::new(&mut on, t(text))).changed() {
                             flag.store(on, Ordering::Relaxed);
                             config::save_flag(name, on);
                         }
                     }
                     if cfg!(target_os = "macos") {
-                        ui.label(RichText::new(t(K::MacPerm)).color(Color32::from_rgb(251, 191, 36)).size(12.0));
+                        ui.label(RichText::new(t(K::MacPerm)).color(YELLOW).size(12.0));
                     }
                     if cfg!(target_os = "linux") && std::env::var("XDG_SESSION_TYPE").map(|s| s == "wayland").unwrap_or(false) {
-                        ui.label(RichText::new(t(K::Wayland)).color(Color32::from_rgb(251, 191, 36)).size(12.0));
+                        ui.label(RichText::new(t(K::Wayland)).color(YELLOW).size(12.0));
                     }
                 });
                 card(ui, w, |ui| {
@@ -635,6 +690,7 @@ impl App {
                 self.screen_picker(ui);
                 self.keys_menu(ui);
                 self.files_button(ui);
+                self.chat_button(ui);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.add(egui::Button::new(RichText::new(t(K::Disconnect)).color(Color32::WHITE)).fill(RED)).clicked() {
                         disconnect = true;
@@ -647,6 +703,12 @@ impl App {
             });
         });
 
+        // While a chat message is being written, the keyboard belongs to it. Also in the frame in which the text field
+        // loses the focus: the Esc or Tab that did it (before we get here) is not meant for the other computer.
+        self.ui_chat(root);
+        let chatting = ctx.memory(|m| m.has_focus(chat_field()));
+        let was_chatting = std::mem::replace(&mut self.chatting, chatting);
+
         egui::CentralPanel::default().frame(egui::Frame::new().fill(Color32::BLACK)).show(root, |ui| {
             let avail = ui.available_rect_before_wrap();
             let (resp_rect, resp) = {
@@ -654,10 +716,12 @@ impl App {
                 (avail, r)
             };
             // Keep keyboard focus in the video area (Tab, arrows, Esc are sent to the other machine)
-            resp.request_focus();
-            ui.memory_mut(|m| {
-                m.set_focus_lock_filter(resp.id, egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true });
-            });
+            if !chatting {
+                resp.request_focus();
+                ui.memory_mut(|m| {
+                    m.set_focus_lock_filter(resp.id, egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true });
+                });
+            }
 
             let Some(tex) = &self.texture else {
                 ui.painter().text(resp_rect.center(), egui::Align2::CENTER_CENTER, &state, egui::FontId::proportional(18.0), MUTED);
@@ -683,7 +747,7 @@ impl App {
                     });
                 });
             }
-            self.capture_input(ctx, rect, ui.layer_id());
+            self.capture_input(ctx, rect, ui.layer_id(), !was_chatting && !chatting);
             self.remote_pointer(ctx, ui, rect);
             if self.show_stats {
                 self.ui_stats(ui, rect);
@@ -815,6 +879,96 @@ impl App {
         }
     }
 
+    fn chat_button(&mut self, ui: &mut egui::Ui) {
+        if !self.shared.chat.supported() {
+            return; // no session, or the other side has no chat
+        }
+        let unread = self.shared.chat.unread();
+        let text = if unread > 0 { RichText::new(format!("{} ({unread})", t(K::Chat))).strong().color(YELLOW) } else { RichText::new(t(K::Chat)) };
+        if ui.selectable_label(self.show_chat, text).on_hover_text("Ctrl+Alt+Shift+M").clicked() {
+            self.toggle_chat(ui.ctx());
+        }
+    }
+
+    fn toggle_chat(&mut self, ctx: &egui::Context) {
+        self.show_chat = !self.show_chat;
+        ctx.memory_mut(|m| if self.show_chat { m.request_focus(chat_field()) } else { m.surrender_focus(chat_field()) });
+    }
+
+    /// New messages open the chat, but never take the keyboard away from what the user is doing.
+    fn watch_chat(&mut self, ctx: &egui::Context) {
+        let unread = self.shared.chat.unread();
+        if unread > self.chat_unread {
+            self.show_chat = true;
+            if !ctx.input(|i| i.focused) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
+            }
+        }
+        self.chat_unread = unread;
+        // Testing: UNIVIEW_CHAT=text says something as soon as possible
+        #[cfg(debug_assertions)]
+        if self.shared.chat.supported() {
+            if let Ok(text) = std::env::var("UNIVIEW_CHAT") {
+                std::env::remove_var("UNIVIEW_CHAT");
+                self.shared.chat.say(&text);
+                self.show_chat = true;
+            }
+        }
+    }
+
+    /// Panel beside the session. Call it before the central panel.
+    fn ui_chat(&mut self, root: &mut egui::Ui) {
+        if !self.shared.chat.supported() {
+            return;
+        }
+        let ctx = &root.ctx().clone();
+        let shortcut = Modifiers { alt: true, ctrl: true, shift: true, command: !cfg!(target_os = "macos"), mac_cmd: false };
+        if ctx.input_mut(|i| i.consume_key(shortcut, Key::M)) {
+            self.toggle_chat(ctx);
+        }
+        if !self.show_chat {
+            return;
+        }
+        // Read only once the user can have seen it
+        if ctx.input(|i| i.focused) {
+            self.shared.chat.mark_read();
+            self.chat_unread = 0;
+        }
+        let lines = self.shared.chat.lines();
+        egui::Panel::right("chat").exact_size(280.0).resizable(false).frame(egui::Frame::new().fill(CARD).inner_margin(10.0)).show(root, |ui| {
+            egui::Panel::bottom("chat_input").frame(egui::Frame::new()).show(ui, |ui| {
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let send = ui.button(t(K::ChatSend)).clicked();
+                        let field = egui::TextEdit::singleline(&mut self.chat_text).id(chat_field()).hint_text(t(K::ChatHint)).char_limit(chat::MAX_LEN);
+                        let r = ui.add(field.desired_width(ui.available_width()));
+                        if send || (r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))) {
+                            self.shared.chat.say(&std::mem::take(&mut self.chat_text));
+                            r.request_focus();
+                        }
+                    });
+                });
+            });
+            egui::CentralPanel::default().frame(egui::Frame::new()).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(t(K::Chat)).size(16.0).strong());
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("×").clicked() {
+                            self.toggle_chat(ctx);
+                        }
+                    });
+                });
+                if lines.is_empty() {
+                    ui.label(RichText::new(t(K::ChatEmpty)).color(MUTED).size(12.0));
+                }
+                egui::ScrollArea::vertical().auto_shrink(false).stick_to_bottom(true).show(ui, |ui| {
+                    lines.iter().for_each(|l| chat_line(ui, l));
+                });
+            });
+        });
+    }
+
     fn send_files(&mut self, paths: impl IntoIterator<Item = std::path::PathBuf>) {
         for p in paths {
             match self.shared.files.send(&p) {
@@ -857,6 +1011,10 @@ impl App {
             self.show_files = true;
         }
         self.files_seen = list.len();
+        self.ui_browser(ctx, &list, may_send);
+        if self.show_browser {
+            return; // it has the list of transfers, too
+        }
         if !self.show_files || (list.is_empty() && !connected) {
             return;
         }
@@ -869,13 +1027,7 @@ impl App {
             .anchor(egui::Align2::RIGHT_BOTTOM, [-12.0, -12.0])
             .show(ctx, |ui| {
                 ui.set_width(380.0);
-                egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
-                    ui.set_width(380.0);
-                    for f in &list {
-                        self.ui_file(ui, f, connected);
-                        ui.separator();
-                    }
-                });
+                self.ui_transfers(ui, &list, connected, 260.0);
                 if !self.error.is_empty() && session {
                     ui.label(RichText::new(&self.error).color(Color32::from_rgb(248, 113, 113)));
                 }
@@ -883,12 +1035,130 @@ impl App {
                     if ui.add_enabled(may_send, egui::Button::new(t(K::SendFile))).clicked() {
                         self.pick_files();
                     }
+                    self.browse_button(ui);
                     if list.iter().any(|f| f.state.is_final()) && ui.button(t(K::ClearList)).clicked() {
                         self.shared.files.clear();
                     }
                 });
             });
         self.show_files = open;
+    }
+
+    fn ui_transfers(&self, ui: &mut egui::Ui, list: &[files::View], connected: bool, height: f32) {
+        let width = ui.available_width();
+        egui::ScrollArea::vertical().id_salt("transfers").max_height(height).show(ui, |ui| {
+            ui.set_width(width);
+            for f in list {
+                self.ui_file(ui, f, connected);
+                ui.separator();
+            }
+        });
+    }
+
+    /// Opens the two-pane browser. Not there if the other computer cannot do that, or controls this one.
+    fn browse_button(&mut self, ui: &mut egui::Ui) {
+        let Some(allowed) = self.shared.access.lock().unwrap().as_ref().and_then(|a| a.browse) else { return };
+        let b = ui.add_enabled(allowed, egui::Button::new(t(K::Browse))).on_disabled_hover_text(t(K::BrowseDenied));
+        if b.clicked() {
+            self.open_browser(None);
+        }
+    }
+
+    fn open_browser(&mut self, at: Option<(&str, &str)>) {
+        self.show_browser = true;
+        let downloads = files::downloads().and_then(|d| d.to_str().map(String::from)).unwrap_or_default();
+        let (here, there) = at.unwrap_or((&downloads, ""));
+        self.browser.go(here, &self.shared.ctx);
+        self.browser.there.clear();
+        self.shared.files.browse(there);
+    }
+
+    /// Folders of this computer on the left, of the other one on the right
+    fn ui_browser(&mut self, ctx: &egui::Context, list: &[files::View], may_send: bool) {
+        let allowed = matches!(self.mode, Mode::Viewer { .. }) && self.shared.access.lock().unwrap().as_ref().is_some_and(|a| a.browse == Some(true));
+        // Testing: UNIVIEW_BROWSE=here|there shows these folders, UNIVIEW_BROWSE_ALL also transfers all files in them
+        #[cfg(debug_assertions)]
+        if let Some(at) = std::env::var("UNIVIEW_BROWSE").ok().filter(|_| allowed) {
+            std::env::remove_var("UNIVIEW_BROWSE");
+            self.open_browser(at.split_once('|'));
+        }
+        if !self.show_browser || !allowed {
+            self.show_browser = false;
+            return;
+        }
+        let here = self.browser.folder.lock().unwrap().clone();
+        let there = self.shared.files.folder();
+        // Show what has arrived
+        let done = list.iter().filter(|f| f.state == files::State::Done).count();
+        if done != self.browser.done && !here.loading && !there.loading {
+            if done > self.browser.done {
+                self.browser.go(&here.path, ctx);
+                self.shared.files.browse(&there.path);
+            }
+            self.browser.done = done;
+        }
+        let (mut get, mut send) = (false, false);
+        #[cfg(debug_assertions)]
+        if std::env::var_os("UNIVIEW_BROWSE_ALL").is_some() && !here.loading && !there.loading {
+            std::env::remove_var("UNIVIEW_BROWSE_ALL");
+            let all = |f: &browse::Folder| f.entries.iter().filter(|e| !e.dir).map(|e| e.name.clone()).collect();
+            (self.browser.here, self.browser.there) = (all(&here), all(&there));
+            (get, send) = (true, true);
+        }
+        let mut open = true;
+        egui::Window::new(t(K::Browse))
+            .id(egui::Id::unique("browser"))
+            .open(&mut open)
+            .collapsible(false)
+            .default_size([760.0, 440.0])
+            .default_pos(ctx.content_rect().center() - egui::vec2(390.0, 220.0))
+            .show(ctx, |ui| {
+                let transfers = if list.is_empty() { 0.0 } else { 110.0 };
+                let height = (ui.available_height() - transfers - 12.0).max(200.0);
+                let (go_here, go_there) = ui
+                    .columns(2, |c| {
+                        let r = (pane(&mut c[0], "here", t(K::ThisComputer), &here, &mut self.browser.here, height), pane(&mut c[1], "there", t(K::OtherComputer), &there, &mut self.browser.there, height));
+                        let n = |s: &std::collections::BTreeSet<String>| if s.is_empty() { String::new() } else { format!(" ({})", s.len()) };
+                        let button = |on, text: String| egui::Button::new(RichText::new(text).color(Color32::WHITE)).fill(if on { BLUE } else { CARD });
+                        // Not into the list of drives
+                        let on = may_send && !self.browser.here.is_empty() && !there.path.is_empty() && !there.loading && there.error.is_none();
+                        send |= c[0].add_enabled(on, button(on, format!("{}{} →", t(K::BrowseSend), n(&self.browser.here)))).clicked();
+                        let on = !self.browser.there.is_empty() && !here.path.is_empty() && !here.loading && here.error.is_none();
+                        get |= c[1].add_enabled(on, button(on, format!("← {}{}", t(K::BrowseGet), n(&self.browser.there)))).clicked();
+                        r
+                    });
+                if let Some(p) = go_here {
+                    self.browser.here.clear();
+                    self.browser.go(&p, ctx);
+                }
+                if let Some(p) = go_there {
+                    self.browser.there.clear();
+                    self.shared.files.browse(&p);
+                }
+                if !list.is_empty() {
+                    ui.separator();
+                    self.ui_transfers(ui, list, self.shared.files.connected(), transfers - 20.0);
+                }
+                if !self.error.is_empty() {
+                    ui.label(RichText::new(&self.error).color(Color32::from_rgb(248, 113, 113)));
+                }
+            });
+        self.show_browser = open;
+        if send {
+            self.error.clear();
+            let chosen = std::mem::take(&mut self.browser.here);
+            for e in here.entries.iter().filter(|e| !e.dir && chosen.contains(&e.name)) {
+                if let Err(e) = self.shared.files.send_to(std::path::Path::new(&here.path_of(e)), Some(there.path.clone())) {
+                    self.error = tf(K::FsFailed, &[&e]);
+                }
+            }
+        }
+        if get {
+            let chosen = std::mem::take(&mut self.browser.there);
+            for e in there.entries.iter().filter(|e| !e.dir && chosen.contains(&e.name)) {
+                self.shared.files.fetch(&e.name, e.size, there.path_of(e), here.path.clone().into());
+            }
+        }
     }
 
     fn ui_file(&self, ui: &mut egui::Ui, f: &files::View, connected: bool) {
@@ -954,7 +1224,8 @@ impl App {
         });
     }
 
-    fn capture_input(&mut self, ctx: &egui::Context, rect: egui::Rect, layer: egui::LayerId) {
+    /// Send what the user does to the other computer; without `keyboard` only the mouse.
+    fn capture_input(&mut self, ctx: &egui::Context, rect: egui::Rect, layer: egui::LayerId, keyboard: bool) {
         let norm = |p: egui::Pos2| -> Option<(f32, f32)> {
             let x = (p.x - rect.left()) / rect.width();
             let y = (p.y - rect.top()) / rect.height();
@@ -966,6 +1237,7 @@ impl App {
         let on_picture = |p: egui::Pos2| ctx.layer_id_at(p).is_none_or(|l| l == layer);
         let hover = hover.filter(|p| on_picture(*p));
 
+        let mods = if keyboard { mods } else { Modifiers::NONE };
         // Modifier keys: send press/release when their state changes
         let prev = self.last_mods;
         for (now, before, name) in [
@@ -979,7 +1251,7 @@ impl App {
             }
         }
         self.last_mods = mods;
-        self.system_keys(focused);
+        self.system_keys(focused && keyboard);
         let combo = mods.ctrl || mods.alt || mods.mac_cmd || self.held.contains("Meta");
 
         if let Some((x, y)) = hover.and_then(norm) {
@@ -991,16 +1263,25 @@ impl App {
         }
 
         for ev in events {
+            if !keyboard && !matches!(ev, egui::Event::PointerButton { .. } | egui::Event::MouseWheel { .. }) {
+                continue;
+            }
             match ev {
                 egui::Event::PointerButton { pos, button, pressed, .. } => {
-                    // Releasing counts everywhere, so that no button stays pressed
-                    let Some((x, y)) = norm(pos).filter(|_| !pressed || on_picture(pos)) else { continue };
                     let b = match button {
                         egui::PointerButton::Primary => 0,
                         egui::PointerButton::Secondary => 1,
                         egui::PointerButton::Middle => 2,
                         _ => continue,
                     };
+                    // Releasing counts everywhere, so that no button stays pressed, but only after pressing on the picture
+                    let at = if pressed {
+                        norm(pos).filter(|_| on_picture(pos))
+                    } else {
+                        self.held_buttons[b as usize].then(|| norm(rect.clamp(pos))).flatten()
+                    };
+                    let Some((x, y)) = at else { continue };
+                    self.held_buttons[b as usize] = pressed;
                     self.send_input(Input::Button { b, down: pressed, x, y });
                 }
                 egui::Event::MouseWheel { delta, unit, .. } if hover.is_some() => {
@@ -1122,7 +1403,7 @@ impl App {
             ui.set_width(440.0);
             ui.label(RichText::new(t(K::OldHostTitle)).size(19.0).strong());
             ui.add_space(4.0);
-            ui.label(RichText::new(t(K::OldHostWarning)).color(Color32::from_rgb(251, 191, 36)));
+            ui.label(RichText::new(t(K::OldHostWarning)).color(YELLOW));
             ui.add_space(10.0);
             ui.horizontal(|ui| {
                 if ui.add(egui::Button::new(RichText::new(t(K::Cancel)).color(Color32::WHITE).strong()).fill(BLUE)).clicked() {
@@ -1159,13 +1440,14 @@ impl App {
             ui.add_space(4.0);
             ui.label(RichText::new(tf(K::AskTitle, &[&format_id(&a.peer)])).size(19.0).strong());
             ui.add_space(4.0);
-            ui.label(RichText::new(t(K::AskWarning)).color(Color32::from_rgb(251, 191, 36)));
+            ui.label(RichText::new(t(K::AskWarning)).color(YELLOW));
             ui.add_space(10.0);
             if !a.secure {
                 ui.label(RichText::new(t(K::OldViewer)).color(MUTED));
                 ui.add_space(6.0);
             }
             ui.checkbox(&mut a.files, t(K::AllowFiles));
+            ui.add_enabled(a.files, egui::Checkbox::new(&mut a.browse, t(K::AllowBrowse)));
             ui.add_space(6.0);
             // Not clickable at first, so that a click meant for something else cannot let anyone in
             let ready = a.since.elapsed().as_millis() > 700;
@@ -1191,7 +1473,7 @@ impl App {
             answer = Some((v != "deny", v == "control"));
         }
         if let Some((allow, control)) = answer {
-            self.granted = allow.then_some((control, a.files));
+            self.granted = allow.then_some((control, a.files, a.browse));
             let _ = self.cmd.send(UiCmd::Answer { ask: a.ask, allow });
             self.ask = None;
         }
@@ -1206,9 +1488,135 @@ impl App {
                     let _ = self.cmd.send(UiCmd::Disconnect);
                 }
                 self.files_button(ui);
+                self.chat_button(ui);
             });
         });
     }
+}
+
+/// The two-pane file browser
+#[derive(Default)]
+struct Browser {
+    /// Shown folder of this computer; the other one is in `Files`
+    folder: Arc<Mutex<browse::Folder>>,
+    /// Names of the chosen files on both sides
+    here: std::collections::BTreeSet<String>,
+    there: std::collections::BTreeSet<String>,
+    /// Finished transfers when last looked
+    done: usize,
+}
+
+impl Browser {
+    /// Show this folder of this computer. Reading it may take a while.
+    fn go(&self, path: &str, ctx: &egui::Context) {
+        let mut f = self.folder.lock().unwrap();
+        if f.path != path {
+            *f = browse::Folder { path: path.into(), ..Default::default() };
+        }
+        f.loading = true;
+        drop(f);
+        let (folder, path, ctx) = (self.folder.clone(), path.to_string(), ctx.clone());
+        std::thread::spawn(move || {
+            let new = browse::read(&path);
+            let mut f = folder.lock().unwrap();
+            if f.path == path {
+                *f = new;
+            }
+            ctx.request_repaint();
+        });
+    }
+}
+
+/// One side of the browser. Returns the folder to go to.
+fn pane(ui: &mut egui::Ui, id: &str, title: &str, f: &browse::Folder, chosen: &mut std::collections::BTreeSet<String>, height: f32) -> Option<String> {
+    let mut go = None;
+    ui.push_id(id, |ui| {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(title).strong());
+            if f.loading {
+                ui.spinner();
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button(t(K::Refresh)).clicked() {
+                    go = Some(f.path.clone());
+                }
+            });
+        });
+        ui.horizontal(|ui| {
+            if ui.add_enabled(f.parent.is_some(), egui::Button::new("↑")).clicked() {
+                go = f.parent.clone();
+            }
+            let path = if f.path.is_empty() { t(K::Places).to_string() } else { browse::visible(&f.path) };
+            ui.add(egui::Label::new(RichText::new(path).color(MUTED)).truncate());
+        });
+        if let Some(e) = &f.error {
+            ui.label(RichText::new(browse::visible(e)).color(Color32::from_rgb(248, 113, 113)));
+        }
+        if f.more {
+            ui.label(RichText::new(tf(K::BrowseMore, &[&browse::MAX_ENTRIES])).color(YELLOW).size(12.0));
+        }
+        let row = 24.0;
+        egui::Frame::new().fill(BG).inner_margin(4.0).show(ui, |ui| {
+            let list = egui::ScrollArea::vertical().id_salt(&f.path).auto_shrink(false).max_height(height - 110.0);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            list.show_rows(ui, row, f.entries.len(), |ui, rows| {
+                for e in &f.entries[rows] {
+                    let on = chosen.contains(&e.name);
+                    let (rect, r) = ui.allocate_exact_size(egui::vec2(ui.available_width(), row), egui::Sense::click());
+                    if on || r.hovered() {
+                        ui.painter().rect_filled(rect, 4.0, if on { Color32::from_rgb(30, 64, 130) } else { CARD });
+                    }
+                    let size = if e.dir { String::new() } else { size_text(e.size) };
+                    let right = ui.painter().text(rect.right_center() - egui::vec2(6.0, 0.0), egui::Align2::RIGHT_CENTER, size, egui::FontId::proportional(12.0), MUTED);
+                    let left = rect.left_center() + egui::vec2(8.0, 0.0);
+                    if e.dir {
+                        // A small folder, drawn because not every font has one
+                        let at = |x, y, w, h| egui::Rect::from_min_size(left + egui::vec2(x, y), egui::vec2(w, h));
+                        ui.painter().rect_filled(at(0.0, -6.0, 6.0, 4.0), 1.0, YELLOW);
+                        ui.painter().rect_filled(at(0.0, -4.0, 14.0, 10.0), 1.5, YELLOW);
+                    }
+                    let text = egui::Rect::from_min_max(egui::pos2(left.x + 20.0, rect.top()), egui::pos2(right.left() - 8.0, rect.bottom()));
+                    ui.painter().with_clip_rect(text.intersect(ui.clip_rect())).text(text.left_center(), egui::Align2::LEFT_CENTER, browse::visible(&e.name), egui::FontId::proportional(14.0), Color32::WHITE);
+                    if r.clicked() && !f.loading {
+                        if e.dir {
+                            go = Some(f.path_of(e));
+                        } else if !chosen.remove(&e.name) {
+                            chosen.insert(e.name.clone());
+                        }
+                    }
+                }
+            });
+        });
+    });
+    go
+}
+
+/// Text field for chat messages
+fn chat_field() -> egui::Id {
+    egui::Id::unique("chat_text")
+}
+
+/// Mine on the right, theirs on the left
+fn chat_line(ui: &mut egui::Ui, line: &chat::Line) {
+    let side = if line.mine { egui::Align::Max } else { egui::Align::Min };
+    ui.with_layout(egui::Layout::top_down(side), |ui| {
+        let fill = if line.mine { Color32::from_rgb(30, 64, 130) } else { Color32::from_rgb(42, 48, 60) };
+        egui::Frame::new().fill(fill).corner_radius(8.0).inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
+            ui.set_max_width(210.0);
+            ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                for (text, link) in chat::parts(&line.text) {
+                    if link {
+                        ui.add(egui::Hyperlink::from_label_and_url(RichText::new(text), text));
+                    } else if !text.trim().is_empty() {
+                        ui.add(egui::Label::new(RichText::new(text.trim()).color(Color32::WHITE)).wrap());
+                    }
+                }
+            });
+        });
+        if !line.delivered {
+            ui.label(RichText::new(t(K::ChatWaiting)).color(MUTED).size(11.0));
+        }
+    });
 }
 
 fn size_text(bytes: u64) -> String {
@@ -1247,8 +1655,9 @@ fn card(ui: &mut egui::Ui, width: f32, add: impl FnOnce(&mut egui::Ui)) {
 impl eframe::App for App {
     /// Unlike `ui`, this also runs while the window is minimized or hidden. Someone asking to connect must
     /// be able to bring the window back.
-    fn logic(&mut self, _ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.handle_events();
+        self.watch_chat(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -1262,7 +1671,10 @@ impl eframe::App for App {
         self.ui_old_host(&ui.ctx().clone());
         self.ui_host_banner(ui);
         match self.mode {
-            Mode::Home => self.ui_home(ui),
+            Mode::Home => {
+                self.ui_chat(ui);
+                self.ui_home(ui)
+            }
             Mode::Viewer { .. } => self.ui_viewer(ui),
         }
         self.ui_files(&ui.ctx().clone());

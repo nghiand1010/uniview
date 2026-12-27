@@ -1,5 +1,5 @@
 # Runs the tests on every push to a branch, so problems show up before a release is tagged.
-# The release build (native.yml) still runs only for tags.
+# The release build (native.yml) also runs these tests, and publishes nothing if one fails.
 name: Test
 
 on:
@@ -7,6 +7,7 @@ on:
     branches: ['**']
   pull_request:
   workflow_dispatch:
+  workflow_call:
 
 # A newer push to the same branch cancels the run that is still going
 concurrency:
@@ -22,7 +23,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-24.04]
+        os: [windows-latest, macos-latest, ubuntu-24.04]
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -40,6 +41,10 @@ jobs:
       - name: NASM (Windows)
         if: runner.os == 'Windows'
         uses: ilammy/setup-nasm@v1
+
+      - name: NASM (macOS)
+        if: runner.os == 'macOS'
+        run: brew install nasm
 
       - name: System libraries (Linux)
         if: runner.os == 'Linux'

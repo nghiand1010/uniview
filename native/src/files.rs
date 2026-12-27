@@ -3,10 +3,15 @@
 //! Text messages carry `Msg` as JSON, binary messages are [id, 8 bytes] + data. Transfers outlive the connection: when
 //! the session is resumed, the sender offers unfinished files again and the receiver says how much it already has.
 //! Files arrive in the Downloads folder under a cleaned name, never replace anything and are never opened.
+//!
+//! If the user of the controlled computer allows it (`Policy::Browse`), the other side may also look at its folders,
+//! fetch files from them and choose the folder where a file arrives. The controlling computer never allows this.
 
+use crate::browse::{self, Entry, Folder};
 use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -21,12 +26,25 @@ use webrtc::data_channel::RTCDataChannel;
 const CHUNK: usize = 16 * 1024;
 /// Unfinished transfers accepted from the other side at the same time
 const MAX_OPEN: usize = 100;
+/// We offer fewer than that at the same time; the others wait
+const MAX_OFFERED: usize = 50;
+/// Files that the other side may fetch at the same time
+const MAX_FETCHED: usize = 5000;
+/// Text in one message with folder entries, well below what a DataChannel can take (64 KB)
+const MAX_PART: usize = 24_000;
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(tag = "t", rename_all = "lowercase")]
 enum Msg {
     /// Sender: I would like to send this
-    Offer { id: u64, name: String, size: u64 },
+    Offer {
+        id: u64,
+        name: String,
+        size: u64,
+        /// Folder to put it in, only if `Policy::Browse` allows it
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dir: Option<String>,
+    },
     /// Receiver: yes, starting at this position
     Accept { id: u64, from: u64 },
     Refuse { id: u64 },
@@ -36,13 +54,32 @@ enum Msg {
     Result { id: u64, ok: bool },
     /// Either side
     Cancel { id: u64 },
+    /// Send me this file, as an offer with this number
+    Fetch { id: u64, path: String },
+    /// What is in this folder?
+    List { req: u64, path: String },
+    /// Answer to `List`, in one or more parts
+    Folder {
+        req: u64,
+        entries: Vec<Entry>,
+        /// With the last part
+        end: Option<FolderEnd>,
+    },
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+struct FolderEnd {
+    parent: Option<String>,
+    separator: String,
+    more: bool,
+    error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum State {
     /// Incoming: the user has to decide
     Asking,
-    /// Outgoing: no answer yet
+    /// Outgoing, or fetched from the other side: no answer yet
     Waiting,
     Active,
     /// Outgoing: everything sent, the other side is checking
@@ -62,6 +99,8 @@ impl State {
 /// What to do with files the other side offers
 #[derive(Clone, Copy, PartialEq)]
 pub enum Policy {
+    /// Accept, and let the other side use all folders
+    Browse,
     Accept,
     Ask,
     Refuse,
@@ -81,6 +120,10 @@ struct Transfer {
     state: State,
     /// Outgoing: the file. Incoming: the unfinished file, then the final one
     path: PathBuf,
+    /// Incoming: folder to put it in instead of Downloads
+    dir: Option<PathBuf>,
+    /// Where it is on the other computer: the file to fetch, or the folder to send it to
+    there: Option<String>,
     io: Option<Io>,
     /// Message to the other side that has not been sent yet
     tell: Option<Msg>,
@@ -114,8 +157,25 @@ pub struct View {
     pub path: PathBuf,
 }
 
+/// Folders of the other computer
+#[derive(Default)]
+struct Browsing {
+    /// The one shown here, and the number of our request for it
+    shown: Folder,
+    req: u64,
+    /// Parts of the answer so far
+    arriving: Vec<Entry>,
+    /// Request that has not been sent yet
+    ask: bool,
+    /// The other side's latest request, waiting to be answered, and the answers on their way
+    asked: Option<(u64, String)>,
+    reading: bool,
+    answers: VecDeque<Msg>,
+}
+
 pub struct Files {
     list: Mutex<Vec<Transfer>>,
+    browsing: Mutex<Browsing>,
     /// Number of the connection in use; 0 = not connected
     link: AtomicU64,
     links: AtomicU64,
@@ -124,7 +184,7 @@ pub struct Files {
 
 impl Files {
     pub fn new(changed: impl Fn() + Send + Sync + 'static) -> Arc<Self> {
-        Arc::new(Self { list: Mutex::default(), link: AtomicU64::new(0), links: AtomicU64::new(0), changed: Box::new(changed) })
+        Arc::new(Self { list: Mutex::default(), browsing: Mutex::default(), link: AtomicU64::new(0), links: AtomicU64::new(0), changed: Box::new(changed) })
     }
 
     pub fn connected(&self) -> bool {
@@ -146,6 +206,11 @@ impl Files {
 
     /// Offer a file to the other side.
     pub fn send(&self, path: &Path) -> std::io::Result<()> {
+        self.send_to(path, None)
+    }
+
+    /// ... for this folder there; None = Downloads.
+    pub fn send_to(&self, path: &Path, there: Option<String>) -> std::io::Result<()> {
         let meta = std::fs::metadata(path)?;
         if !meta.is_file() {
             return Err(std::io::ErrorKind::IsADirectory.into());
@@ -156,15 +221,85 @@ impl Files {
         self.list.lock().unwrap().push(Transfer {
             id,
             incoming: false,
-            tell: Some(Msg::Offer { id, name: name.clone(), size }),
+            tell: Some(Msg::Offer { id, name: name.clone(), size, dir: there.clone() }),
             name,
             size,
             done: 0,
             state: State::Waiting,
             path: path.into(),
+            dir: None,
+            there,
             io: None,
         });
         Ok(())
+    }
+
+    /// Get a file from the other computer into the folder `dir` here.
+    pub fn fetch(&self, name: &str, size: u64, there: String, dir: PathBuf) {
+        let id = rand::random();
+        self.list.lock().unwrap().push(Transfer {
+            id,
+            incoming: true,
+            tell: Some(Msg::Fetch { id, path: there.clone() }),
+            name: clean_name(name),
+            size,
+            done: 0,
+            state: State::Waiting,
+            path: PathBuf::new(),
+            dir: Some(dir),
+            there: Some(there),
+            io: None,
+        });
+    }
+
+    /// Show a folder of the other computer: see `folder`.
+    pub fn browse(&self, path: &str) {
+        let mut b = self.browsing.lock().unwrap();
+        b.req += 1;
+        b.ask = true;
+        b.arriving.clear();
+        // Reading the same folder again: keep showing it until the answer is there
+        if b.shown.path != path {
+            b.shown = Folder { path: path.into(), ..Default::default() };
+        }
+        b.shown.loading = true;
+    }
+
+    pub fn folder(&self) -> Folder {
+        self.browsing.lock().unwrap().shown.clone()
+    }
+
+    /// Answer the other side's request for a folder. May take a while.
+    fn answer_folder(&self, req: u64, path: &str) {
+        let folder = browse::read(path);
+        let end = FolderEnd { parent: folder.parent, separator: folder.separator, more: folder.more, error: folder.error };
+        let mut parts = Vec::new();
+        let (mut part, mut size) = (Vec::new(), 0);
+        for e in folder.entries {
+            // Every byte of a name can become 6 in JSON
+            let len = 80 + 6 * (e.name.len() + e.path.as_ref().map_or(0, String::len));
+            if size + len > MAX_PART && !part.is_empty() {
+                parts.push(Msg::Folder { req, entries: std::mem::take(&mut part), end: None });
+                size = 0;
+            }
+            size += len;
+            part.push(e);
+        }
+        parts.push(Msg::Folder { req, entries: part, end: Some(end) });
+        let mut b = self.browsing.lock().unwrap();
+        b.answers.extend(parts);
+        b.reading = false;
+    }
+
+    /// The next request to answer, one at a time
+    fn next_request(&self) -> Option<(u64, String)> {
+        let mut b = self.browsing.lock().unwrap();
+        if b.reading || !b.answers.is_empty() {
+            return None;
+        }
+        let r = b.asked.take()?;
+        b.reading = true;
+        Some(r)
     }
 
     /// The user's answer to a file in state `Asking`.
@@ -202,6 +337,10 @@ impl Files {
             }
             t.tell = None;
         }
+        // Keep counting, so that late answers are not taken for new ones
+        let mut b = self.browsing.lock().unwrap();
+        *b = Browsing { req: b.req + 1, reading: b.reading, ..Default::default() };
+        drop(b);
         (self.changed)();
     }
 
@@ -236,6 +375,10 @@ impl Files {
                     let text = serde_json::to_string(&msg).unwrap_or_default();
                     let _ = rt.block_on(dc.send_text(text));
                     (me.changed)();
+                }
+                if let Some((req, path)) = me.next_request() {
+                    let me = me.clone();
+                    std::thread::spawn(move || me.answer_folder(req, &path));
                 }
                 // Leave the connection to the mouse and keyboard while a lot is on its way
                 if flow.checked.elapsed() > Duration::from_millis(10) {
@@ -282,12 +425,38 @@ impl Files {
         for t in self.list.lock().unwrap().iter_mut().filter(|t| !t.incoming && !t.state.is_final()) {
             t.state = State::Waiting;
             t.io = None;
-            t.tell = Some(Msg::Offer { id: t.id, name: t.name.clone(), size: t.size });
+            t.tell = Some(Msg::Offer { id: t.id, name: t.name.clone(), size: t.size, dir: t.there.clone() });
         }
+        for t in self.list.lock().unwrap().iter_mut().filter(|t| t.incoming && t.state == State::Waiting) {
+            t.tell = t.there.clone().map(|path| Msg::Fetch { id: t.id, path });
+        }
+        let mut b = self.browsing.lock().unwrap();
+        b.ask = b.shown.loading;
+        b.arriving.clear();
+        b.asked = None;
+        b.answers.clear();
     }
 
     fn to_tell(&self) -> Vec<Msg> {
-        self.list.lock().unwrap().iter_mut().filter_map(|t| t.tell.take()).collect()
+        let mut list = self.list.lock().unwrap();
+        let mut offered = list.iter().filter(|t| !t.incoming && !t.state.is_final() && t.tell.is_none()).count();
+        let mut out = Vec::new();
+        for t in list.iter_mut() {
+            if matches!(t.tell, Some(Msg::Offer { .. })) {
+                if offered >= MAX_OFFERED {
+                    continue;
+                }
+                offered += 1;
+            }
+            out.extend(t.tell.take());
+        }
+        drop(list);
+        let mut b = self.browsing.lock().unwrap();
+        if std::mem::take(&mut b.ask) {
+            out.push(Msg::List { req: b.req, path: b.shown.path.clone() });
+        }
+        out.extend(b.answers.drain(..));
+        out
     }
 
     /// Fill `buffer` with the next data message. None = nothing to send.
@@ -345,8 +514,13 @@ impl Files {
     fn on_msg(&self, msg: Msg, policy: &impl Fn() -> Policy) {
         let mut list = self.list.lock().unwrap();
         match msg {
-            Msg::Offer { id, name, size } => {
+            Msg::Offer { id, name, size, dir } => {
                 if let Some(t) = list.iter_mut().find(|t| t.id == id) {
+                    // The file that we wanted
+                    if t.incoming && t.state == State::Waiting {
+                        t.size = size;
+                        return begin(t);
+                    }
                     // Known from an earlier connection of this session
                     t.tell = match t.state {
                         _ if !t.incoming || t.size != size => Some(Msg::Refuse { id }),
@@ -358,7 +532,11 @@ impl Files {
                     return;
                 }
                 let open = list.iter().filter(|t| t.incoming && !t.state.is_final()).count();
-                let policy = if open >= MAX_OPEN { Policy::Refuse } else { policy() };
+                let mut policy = if open >= MAX_OPEN { Policy::Refuse } else { policy() };
+                let dir = dir.map(|d| browse::check(&d).ok().filter(|d| d.is_dir()));
+                if dir.is_some() && (policy != Policy::Browse || dir == Some(None)) {
+                    policy = Policy::Refuse;
+                }
                 let mut t = Transfer {
                     id,
                     incoming: true,
@@ -367,13 +545,15 @@ impl Files {
                     done: 0,
                     state: State::Asking,
                     path: PathBuf::new(),
+                    dir: dir.flatten(),
+                    there: None,
                     io: None,
                     tell: None,
                 };
                 log::info!("the other side offers {size} bytes");
                 match policy {
                     Policy::Ask => {}
-                    Policy::Accept => begin(&mut t),
+                    Policy::Accept | Policy::Browse => begin(&mut t),
                     Policy::Refuse => {
                         t.state = State::Refused;
                         t.tell = Some(Msg::Refuse { id });
@@ -406,8 +586,75 @@ impl Files {
                 }
             }
             Msg::Refuse { id } => {
-                if let Some(t) = list.iter_mut().find(|t| t.id == id && !t.incoming && !t.state.is_final()) {
+                if let Some(t) = list.iter_mut().find(|t| t.id == id && (!t.incoming || t.state == State::Waiting) && !t.state.is_final()) {
                     t.stop(State::Refused);
+                }
+            }
+            Msg::Fetch { id, path } => {
+                if list.iter().any(|t| t.id == id) {
+                    return; // asked again after an interruption; it is offered again as well
+                }
+                let mut t = Transfer {
+                    id,
+                    incoming: false,
+                    name: String::new(),
+                    size: 0,
+                    done: 0,
+                    state: State::Refused,
+                    path: PathBuf::new(),
+                    dir: None,
+                    there: None,
+                    io: None,
+                    tell: Some(Msg::Refuse { id }),
+                };
+                let open = list.iter().filter(|t| !t.incoming && !t.state.is_final()).count();
+                let found = browse::check(&path).and_then(|p| Ok((std::fs::metadata(&p)?, p)));
+                match found {
+                    Ok((meta, p)) if policy() == Policy::Browse && open < MAX_FETCHED && meta.is_file() => {
+                        t.name = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                        t.size = meta.len();
+                        t.path = p;
+                        t.state = State::Waiting;
+                        t.tell = Some(Msg::Offer { id, name: t.name.clone(), size: t.size, dir: None });
+                        log::info!("the other side fetches {} bytes", t.size);
+                        list.push(t);
+                    }
+                    _ => {
+                        // Not worth showing, only the answer matters
+                        drop(list);
+                        self.browsing.lock().unwrap().answers.push_back(Msg::Refuse { id });
+                    }
+                }
+            }
+            Msg::List { req, path } => {
+                let mut b = self.browsing.lock().unwrap();
+                if policy() == Policy::Browse {
+                    b.asked = Some((req, path));
+                } else {
+                    let error = Some(std::io::Error::from(std::io::ErrorKind::PermissionDenied).to_string());
+                    let end = FolderEnd { parent: None, separator: String::new(), more: false, error };
+                    b.answers.push_back(Msg::Folder { req, entries: Vec::new(), end: Some(end) });
+                }
+            }
+            Msg::Folder { req, entries, end } => {
+                let mut b = self.browsing.lock().unwrap();
+                if req != b.req || !b.shown.loading {
+                    return;
+                }
+                b.arriving.extend(entries);
+                if b.arriving.len() > browse::MAX_ENTRIES {
+                    b.arriving.truncate(browse::MAX_ENTRIES);
+                }
+                if let Some(end) = end {
+                    b.shown = Folder {
+                        path: std::mem::take(&mut b.shown.path),
+                        parent: end.parent,
+                        separator: end.separator,
+                        entries: std::mem::take(&mut b.arriving),
+                        more: end.more,
+                        error: end.error,
+                        loading: false,
+                    };
                 }
             }
             Msg::End { id, sha256 } => {
@@ -517,7 +764,7 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn downloads() -> Option<PathBuf> {
+pub fn downloads() -> Option<PathBuf> {
     #[cfg(debug_assertions)]
     if let Some(d) = std::env::var_os("UNIVIEW_DOWNLOADS") {
         return Some(d.into());
@@ -527,7 +774,7 @@ fn downloads() -> Option<PathBuf> {
 
 /// Start receiving into a new file next to where it will end up.
 fn begin(t: &mut Transfer) {
-    let part = downloads().ok_or(std::io::ErrorKind::NotFound.into()).and_then(|dir| {
+    let part = t.dir.clone().or_else(downloads).ok_or(std::io::ErrorKind::NotFound.into()).and_then(|dir| {
         std::fs::create_dir_all(&dir)?;
         create_new(&dir, &format!("{}.uvpart", t.name))
     });
@@ -725,13 +972,65 @@ mod tests {
         let c = new();
         let policy = || Policy::Accept;
         for (data, sha) in [(&b"abc"[..], "00"), (&b"abcdefgh"[..], "00")] {
-            c.receive(&text(&Msg::Offer { id: 9, name: "x".into(), size: 3 }), &policy);
+            c.receive(&text(&Msg::Offer { id: 9, name: "x".into(), size: 3, dir: None }), &policy);
             c.receive(&DataChannelMessage { is_string: false, data: [&9u64.to_le_bytes()[..], data].concat().into() }, &policy);
             c.receive(&text(&Msg::End { id: 9, sha256: sha.into() }), &policy);
             assert!(matches!(state(&c), State::Failed(_)) && count() == 2);
             c.to_tell();
             c.clear();
         }
+
+        // Fetching a file and choosing the folder, if that is allowed
+        let place = dir.join("elsewhere");
+        std::fs::create_dir_all(&place).unwrap();
+        let there = || source.to_str().unwrap().to_string();
+        for (policy, want) in [(Policy::Accept, State::Refused), (Policy::Browse, State::Done)] {
+            let (v, h) = (new(), new());
+            v.fetch("../a.bin", 0, there(), place.clone());
+            exchange(&h, &v, policy, 0);
+            exchange(&h, &v, policy, 1000);
+            assert_eq!(state(&v), want);
+            v.send_to(&source, Some(place.to_str().unwrap().into())).unwrap();
+            exchange(&v, &h, policy, 1000);
+            assert_eq!(state(&h), want);
+        }
+        assert_eq!((count(), std::fs::read_dir(&place).unwrap().count()), (2, 2));
+        assert_eq!(std::fs::read(place.join("a (2).bin")).unwrap(), content);
+        // Neither folders, missing files nor places that are not allowed
+        for path in [place.to_str().unwrap(), "\\\\evil\\share\\x", "a.bin", ""] {
+            let (v, h) = (new(), new());
+            v.fetch("x", 0, path.into(), place.clone());
+            exchange(&h, &v, Policy::Browse, 10);
+            assert_eq!((state(&v), h.view().len()), (State::Refused, 0), "{path}");
+            v.send_to(&source, Some(if path == place.to_str().unwrap() { there() } else { path.into() })).unwrap();
+            exchange(&v, &h, Policy::Browse, 10);
+            assert_eq!(state(&v), State::Refused, "{path}");
+        }
+
+        // More files than may be open at the same time
+        let (v, h) = (new(), new());
+        std::fs::write(&source, b"x").unwrap();
+        (0..MAX_OPEN + 20).for_each(|_| v.fetch("many", 1, there(), place.clone()));
+        exchange(&h, &v, Policy::Browse, 1000);
+        assert!(v.view().iter().all(|t| t.state == State::Done));
+        std::fs::write(&source, &content).unwrap();
+
+        // Looking at a folder, in several parts
+        let many = dir.join("many");
+        std::fs::create_dir_all(&many).unwrap();
+        (0..300).for_each(|i| std::fs::write(many.join(format!("{i:03} {}", "ă".repeat(40))), b"").unwrap());
+        for (policy, want) in [(Policy::Accept, 0), (Policy::Browse, 300)] {
+            v.browse(many.to_str().unwrap());
+            exchange(&v, &h, policy, 0);
+            if let Some((req, path)) = h.next_request() {
+                h.answer_folder(req, &path);
+                assert!(h.browsing.lock().unwrap().answers.len() > 3);
+            }
+            exchange(&v, &h, policy, 0);
+            let f = v.folder();
+            assert_eq!((f.entries.len(), f.loading, f.error.is_some()), (want, false, want == 0));
+        }
+        assert!(v.folder().entries.is_sorted_by_key(|e| e.name.clone()));
 
         // The session ends in the middle
         a.send(&source).unwrap();
