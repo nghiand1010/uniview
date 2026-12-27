@@ -111,12 +111,12 @@ của 0.4 (mục 9 khi máy bị điều khiển chạy Windows).
 13. **Không điều khiển được cửa sổ quyền quản trị** trên Windows, kể cả hộp thoại UAC.
 14. **Đóng cửa sổ là mất kết nối:** không có biểu tượng ở khay hệ thống, không tự chạy cùng máy.
 15. **Mỗi lần chỉ một phiên,** không có danh sách máy đã kết nối.
-16. **Không tự cập nhật,** nên các bản vá bảo mật tới người dùng rất chậm.
+16. **Không tự cập nhật,** nên các bản vá bảo mật tới người dùng rất chậm. Từ 0.4.2 có báo khi ra bản mới, vẫn phải tự tải.
 
 **Vận hành**
 
 17. Linux chụp từng ảnh một thay vì liên tục, nên chậm hơn; chưa điều khiển được trên Wayland.
-18. Kiểm thử không chạy tự động khi đẩy mã.
+18. Kiểm thử không chạy tự động khi đẩy mã (đã xử lý; từ 0.4.2 chạy cả trên macOS và trước khi phát hành).
 19. Mọi máy dùng chung một Durable Object; ID đã có chủ được giữ mãi.
 
 Đã xử lý ở 0.3.4: phản hồi kết nối giả, chiếm ID, và khóa máy người khác bằng mật khẩu sai.
@@ -198,7 +198,7 @@ Còn lại:
   rồi thêm khóa vào GitHub.
 - README đang ghi "Windows releases are signed", chưa đúng. Sửa câu này, nhưng kiểm tra yêu cầu của SignPath trước khi bỏ phần ghi công
   họ.
-- Công bố mã băm SHA-256 của từng tệp trong mỗi bản phát hành.
+- Công bố mã băm SHA-256 của từng tệp trong mỗi bản phát hành: đã làm, có từ 0.4.2.
 - **Xong khi:** `Get-AuthenticodeSignature` báo `Valid`, và quy trình phát hành tự dừng nếu tệp chưa ký.
 
 ### Notarize bản macOS (P1)
@@ -326,12 +326,13 @@ Còn lại:
 ## Việc nền làm xuyên suốt
 
 - **Kiểm thử tự động:** chạy `server-worker/test/signaling.mjs` với cả hai máy chủ và kiểm thử client trong GitHub Actions ở
-  mỗi lần đẩy mã. Hiện workflow chỉ chạy khi gắn thẻ phiên bản.
+  mỗi lần đẩy mã. Đã làm; bản phát hành cũng chỉ được đăng khi mọi kiểm thử đạt.
 - **Phiên bản giao thức và khả năng hỗ trợ:** hai bên báo tính năng mình có khi kết nối. Nên làm ngay đầu giai đoạn 1, vì hầu hết
   hạng mục sau đều cần để giữ tương thích với bản cũ.
 - **ID bỏ không:** ID đã có chủ hiện được giữ mãi. Cần lưu lần dùng cuối và thu hồi sau thời gian dài không dùng.
 - **Mở rộng Worker:** mọi máy đang dùng chung một Durable Object. Khi số máy tăng nhiều, cần chia theo ID.
-- **Chống lừa đảo:** cảnh báo "không cho người lạ điều khiển máy" trước khi chấp nhận, cùng kênh báo cáo ID lạm dụng.
+- **Chống lừa đảo:** cảnh báo "không cho người lạ điều khiển máy" trước khi chấp nhận (đã có trong hộp thoại Cho phép); còn thiếu
+  kênh báo cáo ID lạm dụng.
 
 ## Rủi ro chính
 
@@ -349,7 +350,7 @@ Còn lại:
 2. Thêm phiên bản giao thức và danh sách khả năng hỗ trợ.
 3. Hộp thoại Cho phép/Từ chối và đổi mật khẩu sau phiên: nhỏ, hiệu quả thấy ngay.
 4. Thử TURN với hai máy thật ở hai mạng khác nhau.
-5. Sửa phần nói về chữ ký trong README, nộp hồ sơ SignPath và đăng ký Apple Developer, vì các khâu duyệt có thể mất thời gian.
+5. Nộp hồ sơ SignPath và đăng ký Apple Developer, vì các khâu duyệt có thể mất thời gian.
 
 ## Nguồn
 

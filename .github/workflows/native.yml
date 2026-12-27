@@ -12,6 +12,23 @@ permissions:
   actions: read   # SignPath downloads the unsigned files from this run's artifact
 
 jobs:
+  test:
+    uses: ./.github/workflows/test.yml
+    permissions:
+      contents: read
+
+  # The app compares its own version with the newest tag to tell users about updates, so both must match
+  version:
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tag matches the version of the app
+        run: |
+          V="${GITHUB_REF_NAME#v}"
+          grep -qxF "version = \"$V\"" native/Cargo.toml || { echo "::error::native/Cargo.toml is not at version $V"; exit 1; }
+          [ "$(grep -cF "<string>$V</string>" native/packaging/Info.plist)" = 2 ] || { echo "::error::Info.plist is not at version $V"; exit 1; }
+
   build:
     strategy:
       fail-fast: false
@@ -147,7 +164,7 @@ jobs:
 
   release:
     if: startsWith(github.ref, 'refs/tags/')
-    needs: build
+    needs: [build, test, version]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4

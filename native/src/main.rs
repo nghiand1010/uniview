@@ -22,6 +22,7 @@ mod proto;
 mod screen;
 mod stream;
 mod transport;
+mod update;
 mod video;
 
 use crate::core::{CoreEvent, Shared, UiCmd};
@@ -38,6 +39,7 @@ const MUTED: Color32 = Color32::from_rgb(139, 147, 163);
 const BLUE: Color32 = Color32::from_rgb(59, 130, 246);
 const RED: Color32 = Color32::from_rgb(220, 38, 38);
 const GREEN: Color32 = Color32::from_rgb(34, 197, 94);
+const YELLOW: Color32 = Color32::from_rgb(251, 191, 36);
 
 fn main() -> eframe::Result<()> {
     // Versions before 0.3 were Vietnamese-only: keep Vietnamese for people upgrading (they already have an ID)
@@ -181,6 +183,8 @@ struct App {
     my_id: Option<String>,
     server_text: String,
     server_ok: bool,
+    /// A newer version to download, once one is found
+    update: Arc<Mutex<Option<String>>>,
     partner_id: String,
     partner_pass: String,
     connecting: bool,
@@ -286,6 +290,7 @@ impl App {
             my_id: config::load_id(),
             server_text: t(K::Starting).into(),
             server_ok: false,
+            update: update::watch(cc.egui_ctx.clone()),
             partner_id: String::new(),
             partner_pass: String::new(),
             connecting: false,
@@ -463,7 +468,17 @@ impl App {
             ui.horizontal(|ui| {
                 let (rect, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
                 ui.painter().circle_filled(rect.center(), 4.0, if self.server_ok { GREEN } else { Color32::from_rgb(245, 158, 11) });
-                ui.label(RichText::new(if self.server_ok { t(K::Ready) } else { self.server_text.as_str() }).color(MUTED).size(12.0));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(RichText::new(format!("v{}", update::current())).color(MUTED).size(12.0));
+                    if let Some(version) = &*self.update.lock().unwrap() {
+                        ui.hyperlink_to(RichText::new(tf(K::NewVersion, &[version])).color(YELLOW).size(13.0), update::DOWNLOAD_PAGE);
+                    }
+                    // Last, in the space that is left: messages about the server can be long
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        let text = if self.server_ok { t(K::Ready) } else { self.server_text.as_str() };
+                        ui.add(egui::Label::new(RichText::new(text).color(MUTED).size(12.0)).truncate());
+                    });
+                });
             });
         });
 
@@ -521,10 +536,10 @@ impl App {
                         }
                     }
                     if cfg!(target_os = "macos") {
-                        ui.label(RichText::new(t(K::MacPerm)).color(Color32::from_rgb(251, 191, 36)).size(12.0));
+                        ui.label(RichText::new(t(K::MacPerm)).color(YELLOW).size(12.0));
                     }
                     if cfg!(target_os = "linux") && std::env::var("XDG_SESSION_TYPE").map(|s| s == "wayland").unwrap_or(false) {
-                        ui.label(RichText::new(t(K::Wayland)).color(Color32::from_rgb(251, 191, 36)).size(12.0));
+                        ui.label(RichText::new(t(K::Wayland)).color(YELLOW).size(12.0));
                     }
                 });
                 card(ui, w, |ui| {
@@ -1122,7 +1137,7 @@ impl App {
             ui.set_width(440.0);
             ui.label(RichText::new(t(K::OldHostTitle)).size(19.0).strong());
             ui.add_space(4.0);
-            ui.label(RichText::new(t(K::OldHostWarning)).color(Color32::from_rgb(251, 191, 36)));
+            ui.label(RichText::new(t(K::OldHostWarning)).color(YELLOW));
             ui.add_space(10.0);
             ui.horizontal(|ui| {
                 if ui.add(egui::Button::new(RichText::new(t(K::Cancel)).color(Color32::WHITE).strong()).fill(BLUE)).clicked() {
@@ -1159,7 +1174,7 @@ impl App {
             ui.add_space(4.0);
             ui.label(RichText::new(tf(K::AskTitle, &[&format_id(&a.peer)])).size(19.0).strong());
             ui.add_space(4.0);
-            ui.label(RichText::new(t(K::AskWarning)).color(Color32::from_rgb(251, 191, 36)));
+            ui.label(RichText::new(t(K::AskWarning)).color(YELLOW));
             ui.add_space(10.0);
             if !a.secure {
                 ui.label(RichText::new(t(K::OldViewer)).color(MUTED));

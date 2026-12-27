@@ -122,6 +122,7 @@ pub fn reason_for_code(code: &str) -> Option<&'static str> {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum K {
     Ready,
+    NewVersion,
     Rejected,
     WebrtcError,
     SetupError,
@@ -227,6 +228,7 @@ fn row(k: K) -> [&'static str; 11] {
     //       en, vi, zh, ja, ko, es, fr, de, pt, ru, id
     match k {
         K::Ready => ["Ready (connected to server)", "Sẵn sàng kết nối (đã kết nối máy chủ)", "就绪（已连接服务器）", "準備完了（サーバーに接続済み）", "준비됨 (서버에 연결됨)", "Listo (conectado al servidor)", "Prêt (connecté au serveur)", "Bereit (mit Server verbunden)", "Pronto (conectado ao servidor)", "Готово (подключено к серверу)", "Siap (terhubung ke server)"],
+        K::NewVersion => ["Version {0} is available – download", "Đã có bản {0} – tải về", "新版本 {0} 已发布 – 下载", "バージョン {0} が利用可能 – ダウンロード", "새 버전 {0} 사용 가능 – 다운로드", "Versión {0} disponible – descargar", "Version {0} disponible – télécharger", "Version {0} verfügbar – herunterladen", "Versão {0} disponível – baixar", "Доступна версия {0} – скачать", "Versi {0} tersedia – unduh"],
         K::Rejected => ["Rejected", "Bị từ chối", "被拒绝", "拒否されました", "거부됨", "Rechazado", "Refusé", "Abgelehnt", "Recusado", "Отклонено", "Ditolak"],
         K::WebrtcError => ["WebRTC error: {0}", "Lỗi WebRTC: {0}", "WebRTC 错误：{0}", "WebRTC エラー: {0}", "WebRTC 오류: {0}", "Error de WebRTC: {0}", "Erreur WebRTC : {0}", "WebRTC-Fehler: {0}", "Erro de WebRTC: {0}", "Ошибка WebRTC: {0}", "Kesalahan WebRTC: {0}"],
         K::SetupError => ["Connection setup failed: {0}", "Lỗi thiết lập kết nối: {0}", "建立连接失败：{0}", "接続の確立に失敗しました: {0}", "연결 설정 실패: {0}", "Error al establecer la conexión: {0}", "Échec de l'établissement de la connexion : {0}", "Verbindungsaufbau fehlgeschlagen: {0}", "Falha ao estabelecer a conexão: {0}", "Не удалось установить соединение: {0}", "Gagal membuat koneksi: {0}"],
@@ -344,7 +346,7 @@ mod tests {
         // Every row has a placeholder count consistent with English
         for l in ALL {
             set(l);
-            for k in [K::WebrtcError, K::SetupError, K::ConnectingTo, K::ServerNoResp, K::Controlling, K::BeingControlled, K::AskTitle] {
+            for k in [K::WebrtcError, K::SetupError, K::ConnectingTo, K::ServerNoResp, K::Controlling, K::BeingControlled, K::AskTitle, K::NewVersion] {
                 assert!(t(k).contains("{0}"), "{l:?} {k:?}");
             }
             assert!(t(K::ServerFail).contains("{0}") && t(K::ServerFail).contains("{1}"), "{l:?}");

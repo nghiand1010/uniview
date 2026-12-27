@@ -31,8 +31,8 @@ page, and check it first as below. Never run a copy that someone sent you to "fi
 
 ### Check the download
 
-Each release has a `SHA256SUMS` file with the SHA-256 hash of every file in it. Compare the hash of your file with the
-line for it:
+Each release since 0.4.2 has a `SHA256SUMS` file with the SHA-256 hash of every file in it. Compare the hash of your
+file with the line for it:
 
 - Windows (PowerShell): `(Get-FileHash .\Uniview-windows-x64.exe).Hash`
 - macOS: `shasum -a 256 Uniview-macos-arm64.dmg`
@@ -63,6 +63,7 @@ The interface is available in English, Vietnamese, Chinese (Simplified), Japanes
 - A session keeps running when the signaling server is unreachable, and resumes by itself for up to 60 seconds when the connection between the computers breaks (both need 0.4 or later)
 - Goes through a relay server when there is no direct way, and says so; uses at most about 8 Mbps then (both need 0.4 or later, and a signaling server with a relay)
 - New password after each session (can be turned off)
+- Tells you when a new version is out, with a link to the download page; it installs nothing by itself
 - Automatic reconnect to the server, keeps the same ID between launches
 
 ## Project layout
@@ -85,6 +86,7 @@ Uniview/
 │       ├── inject.rs    Mouse/keyboard injection (enigo)
 │       ├── clipboard.rs Clipboard sync (arboard)
 │       ├── i18n.rs      UI translations (11 languages)
+│       ├── update.rs    Looks for a newer release
 │       ├── proto.rs     Input protocol, frame chunking
 │       └── config.rs    ID storage, server discovery
 ├── server-worker/     Main signaling server: Cloudflare Workers (free, fixed address)
@@ -105,6 +107,7 @@ cd native; cargo build --release     # -> target/release/uniview(.exe)
 Linux also needs: `sudo apt install nasm clang libclang-dev pkg-config libxcb1-dev libxrandr-dev libxdo-dev libxtst-dev libxkbcommon-dev libwayland-dev libgl1-mesa-dev libegl1-mesa-dev libgbm-dev libdbus-1-dev libpipewire-0.3-dev libspa-0.2-dev`
 
 GitHub Actions ([native.yml](.github/workflows/native.yml)) builds all three platforms; push a `v*` tag to publish a release.
+The tag must match the version in `native/Cargo.toml` and `native/packaging/Info.plist`, and nothing is published unless all tests pass.
 
 Useful environment variables for testing:
 - `UNIVIEW_SERVER=ws://localhost:8080` – use a different server
@@ -112,6 +115,7 @@ Useful environment variables for testing:
 - `UNIVIEW_ANSWER=control|view|deny` – answer connection requests automatically (debug builds only)
 - `UNIVIEW_RELAY_ONLY=1` – connect only through a relay (debug builds only)
 - `UNIVIEW_FAKE_SCREEN=1` – pretend to have twice as many monitors; `UNIVIEW_NO_INJECT=1` – log input instead of performing it (debug builds only)
+- `UNIVIEW_TEST_VERSION=0.1.0` – pretend to be an old version, to see the update notice (debug builds only)
 - `RUST_LOG=info` – enable logging
 
 ## Signaling server
@@ -234,6 +238,8 @@ to work:
   address, and connection requests (including the password typed by the person connecting if one of the two computers
   runs a version before 0.4). It stores, for each ID, a SHA-256 hash of the secret key that reserves the ID
   for its computer, and, for a short time, IP addresses for limiting the number of attempts.
+- At startup and once a day it asks GitHub for the number of the newest release. GitHub sees the IP address, as with any
+  download, but not the ID or the installed version.
 - Screen images, keyboard/mouse input, clipboard contents and files are exchanged **only** during a session that the user
   accepted (by sharing their ID and password and, unless they turned the question off, allowing the connection), directly between the two computers. Public STUN servers
   (stun.l.google.com) are used to discover network addresses for this connection.
