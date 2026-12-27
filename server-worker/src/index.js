@@ -85,10 +85,10 @@ async function measureUsage(env) {
 async function relayCredentials(env) {
   const url = `${env.TURN_API || "https://rtc.live.cloudflare.com/v1/turn"}/keys/${env.TURN_KEY_ID}/credentials/generate-ice-servers`;
   const { iceServers } = await postJson(url, env.TURN_KEY_API_TOKEN, { ttl: RELAY_TTL });
-  // The app can only use TURN over UDP
+  // UDP is best; TCP and TLS are for networks that block it (the app uses these since 0.5, older versions skip them)
   return iceServers
     .filter((s) => s.username)
-    .map((s) => ({ ...s, urls: s.urls.filter((u) => u.startsWith("turn:") && !u.endsWith("=tcp")) }));
+    .map((s) => ({ ...s, urls: s.urls.filter((u) => /^turns?:/.test(u)) }));
 }
 
 export default {

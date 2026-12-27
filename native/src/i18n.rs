@@ -123,6 +123,21 @@ pub fn reason_for_code(code: &str) -> Option<&'static str> {
 pub enum K {
     Ready,
     NewVersion,
+    Browse,
+    AllowBrowse,
+    BrowseDenied,
+    ThisComputer,
+    OtherComputer,
+    Places,
+    Refresh,
+    BrowseSend,
+    BrowseGet,
+    BrowseMore,
+    Chat,
+    ChatHint,
+    ChatSend,
+    ChatWaiting,
+    ChatEmpty,
     Rejected,
     WebrtcError,
     SetupError,
@@ -229,6 +244,21 @@ fn row(k: K) -> [&'static str; 11] {
     match k {
         K::Ready => ["Ready (connected to server)", "Sẵn sàng kết nối (đã kết nối máy chủ)", "就绪（已连接服务器）", "準備完了（サーバーに接続済み）", "준비됨 (서버에 연결됨)", "Listo (conectado al servidor)", "Prêt (connecté au serveur)", "Bereit (mit Server verbunden)", "Pronto (conectado ao servidor)", "Готово (подключено к серверу)", "Siap (terhubung ke server)"],
         K::NewVersion => ["Version {0} is available – download", "Đã có bản {0} – tải về", "新版本 {0} 已发布 – 下载", "バージョン {0} が利用可能 – ダウンロード", "새 버전 {0} 사용 가능 – 다운로드", "Versión {0} disponible – descargar", "Version {0} disponible – télécharger", "Version {0} verfügbar – herunterladen", "Versão {0} disponível – baixar", "Доступна версия {0} – скачать", "Versi {0} tersedia – unduh"],
+        K::Chat => ["Chat", "Trò chuyện", "聊天", "チャット", "채팅", "Chat", "Discussion", "Chat", "Chat", "Чат", "Obrolan"],
+        K::ChatHint => ["Write a message", "Nhập tin nhắn", "输入消息", "メッセージを入力", "메시지 입력", "Escribe un mensaje", "Écrire un message", "Nachricht schreiben", "Escreva uma mensagem", "Введите сообщение", "Tulis pesan"],
+        K::ChatSend => ["Send", "Gửi", "发送", "送信", "보내기", "Enviar", "Envoyer", "Senden", "Enviar", "Отправить", "Kirim"],
+        K::ChatWaiting => ["Not delivered yet", "Chưa gửi tới", "尚未送达", "未配信", "아직 전달되지 않음", "Aún no entregado", "Pas encore remis", "Noch nicht zugestellt", "Ainda não entregue", "Ещё не доставлено", "Belum terkirim"],
+        K::ChatEmpty => ["Messages are deleted when the session ends.", "Tin nhắn sẽ bị xóa khi phiên kết thúc.", "会话结束后消息将被删除。", "メッセージはセッション終了時に削除されます。", "세션이 끝나면 메시지가 삭제됩니다.", "Los mensajes se borran al terminar la sesión.", "Les messages sont supprimés à la fin de la session.", "Nachrichten werden am Ende der Sitzung gelöscht.", "As mensagens são apagadas ao fim da sessão.", "Сообщения удаляются по окончании сеанса.", "Pesan dihapus saat sesi berakhir."],
+        K::Browse => ["Browse files", "Duyệt tệp", "浏览文件", "ファイルを参照", "파일 찾아보기", "Explorar archivos", "Parcourir les fichiers", "Dateien durchsuchen", "Procurar arquivos", "Обзор файлов", "Jelajahi file"],
+        K::AllowBrowse => ["Let the other side open all my folders and save files there", "Cho phép bên kia xem mọi thư mục của tôi và lưu tệp vào đó", "允许对方打开我的所有文件夹并在其中保存文件", "相手がすべてのフォルダーを開き、そこにファイルを保存することを許可", "상대방이 내 모든 폴더를 열고 파일을 저장하도록 허용", "Permitir que abran todas mis carpetas y guarden archivos en ellas", "Autoriser l'autre à ouvrir tous mes dossiers et à y enregistrer des fichiers", "Der Gegenseite erlauben, alle meine Ordner zu öffnen und dort Dateien zu speichern", "Permitir que abram todas as minhas pastas e salvem arquivos nelas", "Разрешить открывать все мои папки и сохранять в них файлы", "Izinkan pihak lain membuka semua folder saya dan menyimpan file di sana"],
+        K::BrowseDenied => ["The person at the other computer has to allow this in Uniview first.", "Người ngồi máy bên kia cần cho phép việc này trong Uniview trước.", "需要对方先在 Uniview 中允许此操作。", "先に相手側が Uniview で許可する必要があります。", "먼저 상대방이 Uniview에서 허용해야 합니다.", "La persona del otro equipo debe permitirlo antes en Uniview.", "La personne à l'autre ordinateur doit d'abord l'autoriser dans Uniview.", "Die Person am anderen Computer muss dies zuerst in Uniview erlauben.", "A pessoa no outro computador precisa permitir isso primeiro no Uniview.", "Сначала это должен разрешить в Uniview человек за другим компьютером.", "Orang di komputer lain harus mengizinkannya dulu di Uniview."],
+        K::ThisComputer => ["This computer", "Máy này", "此电脑", "このコンピューター", "이 컴퓨터", "Este equipo", "Cet ordinateur", "Dieser Computer", "Este computador", "Этот компьютер", "Komputer ini"],
+        K::OtherComputer => ["Other computer", "Máy bên kia", "对方电脑", "相手のコンピューター", "상대방 컴퓨터", "El otro equipo", "L'autre ordinateur", "Anderer Computer", "Outro computador", "Другой компьютер", "Komputer lain"],
+        K::Places => ["Drives and folders", "Ổ đĩa và thư mục", "驱动器和文件夹", "ドライブとフォルダー", "드라이브 및 폴더", "Unidades y carpetas", "Lecteurs et dossiers", "Laufwerke und Ordner", "Unidades e pastas", "Диски и папки", "Drive dan folder"],
+        K::Refresh => ["Refresh", "Làm mới", "刷新", "更新", "새로 고침", "Actualizar", "Actualiser", "Aktualisieren", "Atualizar", "Обновить", "Segarkan"],
+        K::BrowseSend => ["Send", "Gửi", "发送", "送信", "보내기", "Enviar", "Envoyer", "Senden", "Enviar", "Отправить", "Kirim"],
+        K::BrowseGet => ["Get", "Lấy về", "获取", "取得", "가져오기", "Traer", "Récupérer", "Holen", "Obter", "Получить", "Ambil"],
+        K::BrowseMore => ["Only {0} entries are shown.", "Chỉ hiện {0} mục.", "仅显示 {0} 项。", "{0} 件のみ表示しています。", "{0}개 항목만 표시됩니다.", "Solo se muestran {0} elementos.", "Seuls {0} éléments sont affichés.", "Es werden nur {0} Einträge angezeigt.", "Apenas {0} itens são exibidos.", "Показаны только {0} элементов.", "Hanya {0} item yang ditampilkan."],
         K::Rejected => ["Rejected", "Bị từ chối", "被拒绝", "拒否されました", "거부됨", "Rechazado", "Refusé", "Abgelehnt", "Recusado", "Отклонено", "Ditolak"],
         K::WebrtcError => ["WebRTC error: {0}", "Lỗi WebRTC: {0}", "WebRTC 错误：{0}", "WebRTC エラー: {0}", "WebRTC 오류: {0}", "Error de WebRTC: {0}", "Erreur WebRTC : {0}", "WebRTC-Fehler: {0}", "Erro de WebRTC: {0}", "Ошибка WebRTC: {0}", "Kesalahan WebRTC: {0}"],
         K::SetupError => ["Connection setup failed: {0}", "Lỗi thiết lập kết nối: {0}", "建立连接失败：{0}", "接続の確立に失敗しました: {0}", "연결 설정 실패: {0}", "Error al establecer la conexión: {0}", "Échec de l'établissement de la connexion : {0}", "Verbindungsaufbau fehlgeschlagen: {0}", "Falha ao estabelecer a conexão: {0}", "Не удалось установить соединение: {0}", "Gagal membuat koneksi: {0}"],
@@ -346,7 +376,7 @@ mod tests {
         // Every row has a placeholder count consistent with English
         for l in ALL {
             set(l);
-            for k in [K::WebrtcError, K::SetupError, K::ConnectingTo, K::ServerNoResp, K::Controlling, K::BeingControlled, K::AskTitle, K::NewVersion] {
+            for k in [K::WebrtcError, K::SetupError, K::ConnectingTo, K::ServerNoResp, K::Controlling, K::BeingControlled, K::AskTitle, K::NewVersion, K::BrowseMore] {
                 assert!(t(k).contains("{0}"), "{l:?} {k:?}");
             }
             assert!(t(K::ServerFail).contains("{0}") && t(K::ServerFail).contains("{1}"), "{l:?}");

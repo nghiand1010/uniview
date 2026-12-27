@@ -108,7 +108,8 @@ try {
   const servers = a.answer?.relay;
   check("both learn that there is relaying", a.v.registered.relay === true && a.h.registered.relay === true, a.v.registered);
   check("both get the same credentials", servers?.[0]?.credential && JSON.stringify(servers) === JSON.stringify(a.relay?.relay), [a.answer, a.relay]);
-  check("only TURN over UDP", servers?.length === 1 && servers[0].urls.join() === "turn:turn.example.com:3478?transport=udp", servers);
+  const wanted = ["turn:turn.example.com:3478?transport=udp", "turn:turn.example.com:3478?transport=tcp", "turns:turn.example.com:5349?transport=tcp"];
+  check("TURN over UDP, TCP and TLS, no STUN", servers?.length === 1 && servers[0].urls.join() === wanted.join(), servers);
   const asked = requests.find((r) => r.path.includes("credentials"));
   check("credentials are asked for correctly", asked?.path === "keys/key/credentials/generate-ice-servers" && asked.auth === "Bearer t1" && asked.body.ttl === 14400, asked);
   check("the secrets are not given away", !/"(t1|t2|acc)"/.test(JSON.stringify([a.answer, a.relay, a.v.registered])), a.answer);

@@ -1,12 +1,13 @@
 //! Network core: signaling server connection, connect-request handling, WebRTC session setup.
 
 use crate::auth::{self, Request, Secret};
+use crate::chat::Chat;
 use crate::files::{self, Files};
 use crate::proto::{self, Control, Input, Reassembler, Screen};
 use crate::screen::Canvas;
 use crate::stream::{self, HostStream};
 use crate::i18n::{t, tf, K};
-use crate::{clipboard, config, i18n, inject, video};
+use crate::{clipboard, config, i18n, inject, tunnel, video};
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
@@ -108,7 +109,10 @@ pub struct Shared {
     pub screen: AtomicU32,
     /// Whoever connects to this computer may send files
     pub allow_files: AtomicBool,
+    /// ... and use all folders of this computer. Only together with `allow_files`
+    pub allow_browse: AtomicBool,
     pub files: Arc<Files>,
+    pub chat: Arc<Chat>,
     /// The connection goes through a relay (TURN) server, whose traffic costs money
     pub relayed: Arc<AtomicBool>,
     pub ctx: egui::Context,
@@ -119,6 +123,7 @@ pub struct Shared {
 pub struct Access {
     pub control: bool,
     pub files: bool,
+    pub browse: Option<bool>,
     pub os: String,
 }
 
@@ -334,6 +339,7 @@ impl Core {
             *self.shared.screens.lock().unwrap() = Default::default();
             self.shared.screen.store(0, Ordering::Relaxed);
             self.shared.files.end();
+            self.shared.chat.end();
             self.emit(CoreEvent::SessionEnded(reason));
         }
         self.pending_connect = None;
@@ -414,6 +420,7 @@ impl Core {
             }
             Err(e) => {
                 log::error!("resume: {e}");
+                self.shared.chat.end();
                 self.emit(CoreEvent::SessionEnded(Some(tf(K::WebrtcError, &[&e]))));
             }
         }
@@ -744,8 +751,8 @@ impl Core {
 
     async fn start_host(&mut self, n: u64, peer: String, link: Link, token: Arc<Mutex<Option<String>>>, relay: Vec<RTCIceServer>) -> anyhow::Result<Session> {
         let peer_v = link.peer_v;
-        let pc = new_peer(relay).await?;
         let stop = Arc::new(AtomicBool::new(false));
+        let pc = new_peer(tunnel::prepare(relay, &stop).await).await?;
         let keyframe = Arc::new(AtomicBool::new(true));
         self.watch_state(&pc, n);
 
@@ -826,9 +833,16 @@ impl Core {
         };
 
         if peer_v >= 1 {
+            let chat_dc = pc.create_data_channel("chat", Some(ordered())).await?;
+            self.shared.chat.attach(chat_dc, stop.clone());
+
             let files_dc = pc.create_data_channel("files", Some(ordered())).await?;
             let (shared, pictures_now) = (self.shared.clone(), pictures.clone());
-            let policy = move || if shared.allow_files.load(Ordering::Relaxed) { files::Policy::Accept } else { files::Policy::Refuse };
+            let policy = move || match (shared.allow_files.load(Ordering::Relaxed), shared.allow_browse.load(Ordering::Relaxed)) {
+                (true, true) => files::Policy::Browse,
+                (true, false) => files::Policy::Accept,
+                _ => files::Policy::Refuse,
+            };
             self.shared.files.attach(files_dc, tokio::runtime::Handle::current(), stop.clone(), move || pictures_now.share_for_files(), policy);
 
             // The screen as an RTP track with our own packets, and the viewer's reports about them
@@ -877,8 +891,8 @@ impl Core {
 
     async fn start_viewer(&mut self, n: u64, peer: String, link: Link, token: Arc<Mutex<Option<String>>>, relay: Vec<RTCIceServer>) -> anyhow::Result<Session> {
         let peer_v = link.peer_v;
-        let pc = new_peer(relay).await?;
         let stop = Arc::new(AtomicBool::new(false));
+        let pc = new_peer(tunnel::prepare(relay, &stop).await).await?;
         let input_slot: Arc<Mutex<Option<Arc<RTCDataChannel>>>> = Arc::new(Mutex::new(None));
         self.watch_state(&pc, n);
 
@@ -944,8 +958,8 @@ impl Core {
                                 shared.ctx.request_repaint();
                             }
                             Ok(Control::Info { encoder }) => *shared.encoder.lock().unwrap() = encoder,
-                            Ok(Control::Access { control, files, os }) => {
-                                *shared.access.lock().unwrap() = Some(Access { control, files, os });
+                            Ok(Control::Access { control, files, browse, os }) => {
+                                *shared.access.lock().unwrap() = Some(Access { control, files, browse, os });
                                 shared.ctx.request_repaint();
                             }
                             Ok(Control::Screens { list, current }) => {
@@ -978,6 +992,7 @@ impl Core {
                     let limit = move || relayed.load(Ordering::Relaxed).then_some(stream::RELAY_RATE);
                     control_shared.files.attach(dc, rt.clone(), cstop.clone(), limit, || files::Policy::Ask)
                 }
+                "chat" => control_shared.chat.attach(dc, cstop.clone()),
                 "reports" => *reports_slot.lock().unwrap() = Some(dc),
                 _ => {}
             }
@@ -1142,10 +1157,11 @@ async fn send_control(dc: &RTCDataChannel, c: &Control) {
 async fn send_state(dc: Arc<RTCDataChannel>, stop: Arc<AtomicBool>, pictures: Arc<HostStream>, shared: Arc<Shared>) {
     let (mut last, mut encoder, mut access, mut screens) = (None, String::new(), None, (Vec::new(), 0));
     while !stop.load(Ordering::Relaxed) && dc.ready_state() == RTCDataChannelState::Open {
-        let allowed = (shared.allow_control.load(Ordering::Relaxed), shared.allow_files.load(Ordering::Relaxed));
+        let files = shared.allow_files.load(Ordering::Relaxed);
+        let allowed = (shared.allow_control.load(Ordering::Relaxed), files, files && shared.allow_browse.load(Ordering::Relaxed));
         if access != Some(allowed) {
             access = Some(allowed);
-            send_control(&dc, &Control::Access { control: allowed.0, files: allowed.1, os: std::env::consts::OS.into() }).await;
+            send_control(&dc, &Control::Access { control: allowed.0, files: allowed.1, browse: Some(allowed.2), os: std::env::consts::OS.into() }).await;
         }
         let current = pictures.current();
         let now = (pictures.screens.lock().unwrap().clone(), current.as_ref().map_or(0, |s| s.id));
@@ -1171,13 +1187,15 @@ fn ordered() -> RTCDataChannelInit {
     RTCDataChannelInit { ordered: Some(true), ..Default::default() }
 }
 
-/// The relay (TURN) servers in a message. Anything the WebRTC library cannot use is left out: it only speaks UDP
-/// with them, and a single address it does not understand would make the whole connection fail.
+/// The relay (TURN) servers in a message. Anything we do not understand is left out: a single such address would make
+/// the whole connection fail. Those over TCP or TLS need a tunnel (tunnel.rs).
 fn relay_servers(msg: &Value) -> Vec<RTCIceServer> {
-    let usable = |u: &&str| u.starts_with("turn:") && !u.ends_with("=tcp") && u.len() < 256;
     let text = |v: &Value| v.as_str().unwrap_or("").to_string();
+    let urls = |s: &Value, usable: fn(&str) -> bool, max: usize| -> Vec<String> {
+        s["urls"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|u| u.len() < 256 && usable(u)).take(max).map(String::from).collect()
+    };
     let list = msg["relay"].as_array().into_iter().flatten().map(|s| RTCIceServer {
-        urls: s["urls"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(usable).take(2).map(String::from).collect(),
+        urls: [urls(s, tunnel::is_udp, 2), urls(s, tunnel::is_tcp, 4)].concat(),
         username: text(&s["username"]),
         credential: text(&s["credential"]),
     });
@@ -1216,7 +1234,7 @@ async fn new_peer(relay: Vec<RTCIceServer>) -> anyhow::Result<Arc<RTCPeerConnect
     let mut cfg = RTCConfiguration { ice_servers, ..Default::default() };
     // As if the two computers could not reach each other directly
     #[cfg(debug_assertions)]
-    if std::env::var_os("UNIVIEW_RELAY_ONLY").is_some() {
+    if std::env::var_os("UNIVIEW_RELAY_ONLY").is_some() || tunnel::no_udp() {
         cfg.ice_transport_policy = webrtc::peer_connection::policy::ice_transport_policy::RTCIceTransportPolicy::Relay;
     }
     Ok(Arc::new(api.new_peer_connection(cfg).await?))
@@ -1333,12 +1351,13 @@ mod tests {
 
     #[tokio::test]
     async fn only_usable_relays_are_taken() {
-        let urls = json!(["turns:a:5349?transport=tcp", "turn:a:3478?transport=udp", "turn:a:80?transport=tcp", "turn:a:443", 7]);
+        let urls = json!(["turns:a:5349?transport=tcp", "turns:a?transport=udp", "turn:a?x=1", "turn:a:3478?transport=udp", "turn:a:80?transport=tcp", "turn:a:443", 7]);
         let msg = json!({"relay": [{"urls": ["stun:a:1"]}, {"urls": urls, "username": "u", "credential": "c"}, {"urls": ["turn:a:1"]}, "x"]});
         let got = relay_servers(&msg);
         assert_eq!(got.len(), 1);
-        assert_eq!(got[0].urls, ["turn:a:3478?transport=udp", "turn:a:443"]);
-        assert!(new_peer(got).await.is_ok());
+        assert_eq!(got[0].urls, ["turn:a:3478?transport=udp", "turn:a:443", "turns:a:5349?transport=tcp", "turn:a:80?transport=tcp"]);
+        let direct = got[0].urls[..2].to_vec();
+        assert!(new_peer(vec![RTCIceServer { urls: direct, ..got[0].clone() }]).await.is_ok());
         assert!(relay_servers(&json!({})).is_empty() && relay_servers(&json!({"relay": "x"})).is_empty());
     }
 
