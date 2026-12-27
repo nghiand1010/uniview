@@ -380,7 +380,9 @@ mod tests {
         let me = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         me.connect(("127.0.0.1", local.port)).await.unwrap();
         let mut b = vec![0; 70_000];
-        for len in [0u16, 1, 2, 3, 4, 1201, 60_000] {
+        // macOS sends at most 9216 bytes in one UDP packet by default
+        let large = if cfg!(target_os = "macos") { 9000 } else { 60_000 };
+        for len in [0u16, 1, 2, 3, 4, 1201, 9000, large] {
             let mut m = vec![0x40, 1];
             m.extend(len.to_be_bytes());
             m.extend((0..len).map(|i| i as u8 | 1));
